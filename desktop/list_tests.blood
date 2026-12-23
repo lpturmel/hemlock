@@ -104,3 +104,40 @@ test "a warmed million-row scene redraws without heap allocation and sleeps when
     let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
     assert shell.presented == frames
 }
+
+test "shift navigation extends, reverses and collapses a virtual selection" {
+    let shell = ui.FakeShell {}
+    let w = ui.Scene.open<ListEvent>(64, 260.0, 320.0)
+    let list = List { count: 1000000, selected: .Some(3) }
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    let shift = ui.Mods { shift: true }
+    w.input_with(mut list, .Key { key: .Down, mods: shift }, draw_list, update_list)
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert list.selected_range() == hemlock.Span { first: 3, end: 5 }
+    w.input_with(mut list, .Key { key: .Home, mods: shift }, draw_list, update_list)
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert list.selected_range() == hemlock.Span { first: 0, end: 4 }
+    w.input_with(mut list, .Key { key: .End, mods: shift }, draw_list, update_list)
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert list.selected_range() == hemlock.Span { first: 3, end: 1000000 }
+    w.input_with(mut list, .Key { key: .Up }, draw_list, update_list)
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert list.selected_range() == hemlock.Span { first: 999998, end: 999999 }
+}
+
+test "selection resizing and extension take constant space" {
+    let vp = Viewport { height: 640.0 }
+    let list = List { count: 4294967295u32, selected: .Some(0) }
+    let before = std.perf.heap_allocs()
+    list.apply(ListEvent { viewport: vp, intent: .Last, extend: true })
+    assert list.selected_range() == hemlock.Span { first: 0, end: list.count }
+    list.apply(ListEvent { viewport: vp, intent: .Scroll(-12.0) })
+    assert list.selected_range().contains(23456789)
+    list.resize(4, vp)
+    assert list.selected_range() == hemlock.Span { first: 0, end: 4 }
+    list.apply(ListEvent { viewport: vp, intent: .Pick(1), extend: true })
+    assert list.selected_range() == hemlock.Span { first: 0, end: 2 }
+    list.resize(0, vp)
+    assert list.selected_range() == hemlock.Span {} && list.anchor.is_none()
+    assert std.perf.heap_allocs() == before
+}

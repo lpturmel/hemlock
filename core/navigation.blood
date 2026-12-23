@@ -1,0 +1,82 @@
+namespace hemlock
+
+/// Items moves linearly, including across grid rows. Rows preserves the
+/// current column where possible. A zero column count is treated as one.
+@derive(Copy, Eq)
+pub enum Navigation {
+    Items(i64)
+    Rows { delta: i64, columns: u32 }
+    First
+    Last
+}
+
+// Clamp before addition so even the most negative i64 is a valid delta.
+fn shifted(index: u32, delta: i64, last: u32) -> u32 {
+    let from = index.to_i64()
+    (from + std.num.clamp(delta, 0i64 - from, last.to_i64() - from)).to_u32()
+}
+
+/// Return the target index or None to leave the current state untouched.
+/// Grid motion clamped to the current row is a no-op, even for a short last
+/// row. Linear motion clamped to an endpoint still selects that endpoint.
+pub fn navigate(count: u32, cursor: Option<u32>, action: Navigation) -> Option<u32> {
+    if count == 0 { return .None }
+    let last = count - 1
+    let at = std.num.min(cursor ?? 0u32, last)
+    match action {
+        .First => .Some(0)
+        .Last => .Some(last)
+        .Items(delta) => {
+            if cursor.is_none() { return .Some(if delta < 0 { last } else { 0 }) }
+            .Some(shifted(at, delta, last))
+        }
+        .Rows { delta, columns } => {
+            if cursor.is_none() { return .Some(if delta < 0 { last } else { 0 }) }
+            let width = std.num.max(columns, 1u32)
+            let row = at / width
+            let target = shifted(row, delta, last / width)
+            if target == row { return .None }
+            let start = target * width
+            .Some(start + std.num.min(at % width, last - start))
+        }
+    }
+}
+
+/// The half-open interval between the fixed anchor and moving endpoint,
+/// including both. Without an anchor only the target is selected. A stale
+/// anchor clamps to the last item. An absent target yields an empty span.
+pub fn selection_range(count: u32, anchor: Option<u32>, target: u32) -> Span {
+    if target >= count { return Span {} }
+    let base = std.num.min(anchor ?? target, count - 1)
+    Span { first: std.num.min(base, target), end: std.num.max(base, target) + 1 }
+}
+
+pub fn Span.contains(s: Span, index: u32) -> bool {
+    s.first <= index && index < s.end
+}
+
+// Cursor and anchor travel as index + 1. Zero represents None in either direction.
+fn decode_index(value: u32) -> Option<u32> {
+    if value == 0 { .None } else { .Some(value - 1) }
+}
+
+@export("hemlock_navigate")
+pub fn navigate_abi(count: u32, cursor: u32, op: u32, delta: i64, columns: u32) -> u32 {
+    let action: Navigation = match op {
+        0 => .Items(delta)
+        1 => .Rows { delta, columns }
+        2 => .First
+        3 => .Last
+        _ => return 0
+    }
+    match navigate(count, decode_index(cursor), action) {
+        .Some(target) => target + 1
+        .None => 0
+    }
+}
+
+@export("hemlock_selection_range")
+pub fn selection_range_abi(count: u32, anchor: u32, target: u32) -> u64 {
+    let span = selection_range(count, decode_index(anchor), target)
+    (span.first.to_u64() << 32) | span.end.to_u64()
+}

@@ -24,6 +24,7 @@ fn Viewport.clamp(vp: Viewport, count: u32, offset: f64) -> f64 {
 pub struct List {
     count: u32
     selected: Option<u32> = .None
+    anchor: Option<u32> = .None
     offset: f64 = 0.0
 }
 
@@ -44,6 +45,13 @@ pub enum Intent {
 pub struct ListEvent {
     viewport: Viewport
     intent: Intent
+    extend: bool = false
+}
+
+/// The entire contiguous selection, including off-screen rows, in constant space.
+pub fn List.selected_range(list: List) -> hemlock.Span {
+    let .Some(row) = list.selected else { return hemlock.Span {} }
+    hemlock.selection_range(list.count, list.anchor, row)
 }
 
 /// Keep a 64-bit origin so single-point wheel deltas remain visible far past 2^24 points.
@@ -69,8 +77,13 @@ pub fn List.shown(list: List, vp: Viewport) -> ui.ListAt {
 pub fn List.resize(mut list: List, count: u32, vp: Viewport) {
     list.count = count
     list.offset = vp.clamp(count, list.offset)
-    if count == 0 { list.selected = .None }
-    else if list.selected is .Some(row) && row >= count { list.selected = .Some(count - 1) }
+    if count == 0 || list.selected.is_none() {
+        list.selected = .None
+        list.anchor = .None
+        return
+    }
+    if list.selected is .Some(row) && row >= count { list.selected = .Some(count - 1) }
+    if list.anchor is .Some(row) && row >= count { list.anchor = .Some(count - 1) }
 }
 
 /// Wheel motion never changes selection. Explicit navigation reveals the selected row.
@@ -79,24 +92,26 @@ pub fn List.apply(mut list: List, ev: ListEvent) {
     if !vp.valid() { return }
     list.resize(list.count, vp)
     if list.count == 0 { return }
-    let last = list.count - 1
-    let at = list.selected ?? 0u32
     let stride = vp.stride.to_f64()
     let height = vp.height.to_f64()
-    let page = std.f64.clamp(std.f64.floor(height / stride), 1.0, list.count.to_f64()).to_u32()
-    let next: u32 = match ev.intent {
+    let page = std.f64.clamp(std.f64.floor(height / stride), 1.0, list.count.to_f64()).to_i64()
+    // Page jumps from a blank desktop list use row zero as their starting point.
+    let page_start = Option.Some(list.selected ?? 0u32)
+    let target: Option<u32> = match ev.intent {
         .Scroll(dy) => {
             if std.f32.is_finite(dy) { list.offset = vp.clamp(list.count, list.offset + dy.to_f64()) }
             return
         }
-        .Pick(row) => if row < list.count { row } else { return }
-        .First => 0
-        .Last => last
-        .Previous => if list.selected.is_none() { last } else if at > 0 { at - 1 } else { 0 }
-        .Next => if list.selected.is_none() { 0 } else if at < last { at + 1 } else { last }
-        .PageUp => at - std.num.min(at, page)
-        .PageDown => at + std.num.min(last - at, page)
+        .Pick(row) => if row < list.count { .Some(row) } else { .None }
+        .First => hemlock.navigate(list.count, list.selected, .First)
+        .Last => hemlock.navigate(list.count, list.selected, .Last)
+        .Previous => hemlock.navigate(list.count, list.selected, .Items(-1))
+        .Next => hemlock.navigate(list.count, list.selected, .Items(1))
+        .PageUp => hemlock.navigate(list.count, page_start, .Items(0i64 - page))
+        .PageDown => hemlock.navigate(list.count, page_start, .Items(page))
     }
+    let .Some(next) = target else { return }
+    list.anchor = if ev.extend { .Some(list.anchor ?? (list.selected ?? next)) } else { .Some(next) }
     list.selected = .Some(next)
     let top = next.to_f64() * stride
     if list.offset > top || stride >= height {
@@ -116,12 +131,15 @@ pub struct ListStyle {
 
 /// Bind these at most once per active pane. Omitting this call leaves key routing to the app.
 pub fn navigation<Msg>(mut v: ui.View<Msg>, vp: Viewport, send: ListEvent -> Msg) {
-    v.key(.Up, ui.Mods {}, send(ListEvent { viewport: vp, intent: .Previous }))
-    v.key(.Down, ui.Mods {}, send(ListEvent { viewport: vp, intent: .Next }))
-    v.key(.Home, ui.Mods {}, send(ListEvent { viewport: vp, intent: .First }))
-    v.key(.End, ui.Mods {}, send(ListEvent { viewport: vp, intent: .Last }))
-    v.key(.PageUp, ui.Mods {}, send(ListEvent { viewport: vp, intent: .PageUp }))
-    v.key(.PageDown, ui.Mods {}, send(ListEvent { viewport: vp, intent: .PageDown }))
+    for extend in [false, true] {
+        let mods = ui.Mods { shift: extend }
+        v.key(.Up, mods, send(ListEvent { viewport: vp, intent: .Previous, extend }))
+        v.key(.Down, mods, send(ListEvent { viewport: vp, intent: .Next, extend }))
+        v.key(.Home, mods, send(ListEvent { viewport: vp, intent: .First, extend }))
+        v.key(.End, mods, send(ListEvent { viewport: vp, intent: .Last, extend }))
+        v.key(.PageUp, mods, send(ListEvent { viewport: vp, intent: .PageUp, extend }))
+        v.key(.PageDown, mods, send(ListEvent { viewport: vp, intent: .PageDown, extend }))
+    }
 }
 
 /// Compose arbitrary row content. The list owns pointer selection, clipping and wheel input.
@@ -133,13 +151,14 @@ pub fn uniform_list<Msg>(
 ) {
     if !vp.valid() { return }
     let at = list.shown(vp)
+    let selection = list.selected_range()
     let normal = v.style(style.normal)
     let active = v.style(style.selected)
     let frame = ui.Box { h: .Fixed(vp.height) }
     v.list(key, frame, at) { mut v =>
         for i in at.first..at.end {
             let row = i.to_u32()
-            let selected = list.selected == Option.Some(row)
+            let selected = selection.contains(row)
             let layout = ui.Box { h: .Fixed(vp.stride), style: if selected { active } else { normal }, ..style.row }
             v.row_ix(i, layout) { mut v =>
                 v.on_click(send(ListEvent { viewport: vp, intent: .Pick(row) }))

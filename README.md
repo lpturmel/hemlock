@@ -36,6 +36,25 @@ blood build hemlock --release --emit staticlib --emit-header ../target/hemlock.h
 
 For a native host, include the generated header. Never alias mutable buffers. The header lists the thread and trap APIs.
 
+## Keyboard navigation and selection
+
+`hemlock.navigate(count, cursor, action)` computes a zero-based destination without reading any rows. Use `.Items(delta)` for a list or horizontal grid movement, `.Rows { delta, columns }` to move vertically, and `.First` or `.Last` for the edges. A page jump uses the same action with a larger delta.
+
+With no cursor, forward movement starts at the first item and backward movement at the last. Vertical moves keep the current column when possible. Moving down into a short final row lands on its last item. An empty model or a vertical move that stays on the same row returns `.None`, leaving the previous selection intact. Linear moves clamp to the nearest endpoint.
+
+```blood
+let cursor = hemlock.navigate(7, .Some(4), .Rows { delta: 1, columns: 3 })
+assert cursor == Option.Some(6u32)
+let range = hemlock.selection_range(7, .Some(1), cursor ?? 0u32)
+assert range.first == 1 && range.end == 7 && range.contains(6)
+```
+
+`selection_range` includes the fixed anchor and moving target, returning a half-open `Span`. A missing anchor selects just the target. An invalid target yields an empty span. Both functions use constant time and space, including for a selection spanning the entire `u32` item count.
+
+In Hemlock Desktop, hold Shift with ↑, ↓, Home, End, Page Up or Page Down to extend a selection. `list.selected` tracks the moving endpoint. `list.selected_range()` includes the offscreen rows. The row callback receives the selection state for that row. Programmatic actions can set `ListEvent.extend` to true.
+
+Rust callers use `Navigation`, `navigate` and `selection_range` with `usize` indices and an item count that fits in `u32`. For direct C calls, `hemlock_navigate` accepts operation codes 0 through 3 for Items, Rows, First and Last respectively. Its optional cursor and return value encode a present index as index plus one, reserving zero for absence. `hemlock_selection_range` uses that encoding for the optional anchor. It accepts a zero-based target and returns the zero-based first and exclusive end in the high and low halves of a `uint64_t`.
+
 ## Display lists
 
 Submit pre-clipped draws back to front. Hemlock orders overlapping draws by depth, preserving shared edges and allowing disjoint draws to share a GPU pass. A layer can group a run of glyphs under one rectangle. Pipeline, tile and stable input order resolve ties. A texture change splits the current batch.

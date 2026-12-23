@@ -1,0 +1,44 @@
+namespace hemlock
+
+test "starting, clamping, page jumps and edges for lists" {
+    assert navigate(0, .None, .First).is_none()
+    assert navigate(0, .Some(0), .Rows { delta: 1, columns: 3 }).is_none()
+    assert navigate(7, .None, .Items(1)) == Option.Some(0u32)
+    assert navigate(7, .None, .Items(-1)) == Option.Some(6u32)
+    assert navigate(7, .None, .Rows { delta: -4, columns: 3 }) == Option.Some(6u32)
+    assert navigate(7, .Some(0), .Items(-1)) == Option.Some(0u32)
+    assert navigate(7, .Some(3), .Items(20)) == Option.Some(6u32)
+    assert navigate(7, .Some(1), .Last) == Option.Some(6u32)
+    assert navigate(7, .Some(1), .First) == Option.Some(0u32)
+    assert navigate(7, .Some(90), .Items(0)) == Option.Some(6u32)
+}
+
+test "grid traversal preserves columns and stops at the short row" {
+    let up = Navigation.Rows { delta: -1, columns: 3 }
+    let down = Navigation.Rows { delta: 1, columns: 3 }
+    assert navigate(7, .Some(1), up).is_none()
+    assert navigate(7, .Some(1), down) == Option.Some(4u32)
+    assert navigate(7, .Some(4), down) == Option.Some(6u32)
+    assert navigate(7, .Some(6), down).is_none()
+    assert navigate(7, .Some(6), up) == Option.Some(3u32)
+    assert navigate(7, .Some(2), .Rows { delta: 4, columns: 3 }) == Option.Some(6u32)
+    assert navigate(7, .Some(2), .Rows { delta: -1, columns: 0 }) == Option.Some(1u32)
+    assert navigate(7, .Some(3), .Rows { delta: 0, columns: 3 }).is_none()
+}
+
+test "range selection reverses around an anchor without allocating" {
+    let before = std.perf.heap_allocs()
+    assert selection_range(7, .Some(1), 4) == Span { first: 1, end: 5 }
+    assert selection_range(7, .Some(4), 1) == Span { first: 1, end: 5 }
+    assert selection_range(7, .None, 5) == Span { first: 5, end: 6 }
+    assert selection_range(7, .Some(99), 5) == Span { first: 5, end: 7 }
+    assert !selection_range(7, .Some(5), 7).contains(5)
+    assert selection_range(0, .None, 0) == Span {}
+    let n = 4294967295u32
+    assert navigate(n, .Some(55), .Items(std.i64.MAX)) == Option.Some(n - 1)
+    assert navigate(n, .Some(55), .Items(std.i64.MIN)) == Option.Some(0u32)
+    assert navigate(n, .Some(n-3), .Rows { delta: std.i64.MAX, columns: n-2 }) == Option.Some(n-1)
+    let all = selection_range(n, .Some(0), n-1)
+    assert all.first == 0 && all.end == n && all.contains(n-1) && !all.contains(n)
+    assert std.perf.heap_allocs() == before
+}
