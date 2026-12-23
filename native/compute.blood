@@ -1,0 +1,207 @@
+namespace hemlock.native
+
+// Both drawable and readback paths use this ABI. Each thread covers one
+// pixel. Shaders reject overhanging threads in the final 16 by 16 groups.
+priv const TILE: u64 = 16
+priv const INITIAL_COMMAND_BYTES: u64 = 2097152
+
+priv fn metal_error(context: str, error: u64) needs { Mac } {
+    let detail = if error == 0 { "" } else { " — ${string_value(get(error, c"localizedDescription"))}" }
+    let msg = std.bytes.of_str("Hemlock Metal $context$detail\n")
+    let _ = Mac.report(2, msg.view_of())
+}
+
+// A successful return owns one +1 reference. Newer SDKs independently
+// control algebraic optimizations and the precision of math functions.
+priv fn make_pipeline(device: u64, source: u64) -> u64 needs { Mac } {
+    let options = get(Mac.cls(c"MTLCompileOptions"), c"new")
+    defer send(options, c"release")
+    if Mac.one(options, Mac.sel(c"respondsToSelector:"), Mac.sel(c"setMathMode:")) != 0 {
+        set(options, c"setMathMode:", 0)
+        set(options, c"setMathFloatingPointFunctions:", 1)
+    } else {
+        set_flag(options, c"setFastMathEnabled:", false)
+    }
+    let error = [0u64]
+    let library = Mac.library(device, Mac.sel(c"newLibraryWithSource:options:error:"), source, options, mut error)
+    if library == 0 { metal_error("shader compilation failed", error[0]); return 0 }
+    defer send(library, c"release")
+    let kernel = Mac.one(library, Mac.sel(c"newFunctionWithName:"), ns(c"hemlock_frame"))
+    if kernel == 0 { metal_error("missing hemlock_frame kernel", 0); return 0 }
+    defer send(kernel, c"release")
+    error[0] = 0
+    let pipeline = Mac.pipeline(device, Mac.sel(c"newComputePipelineStateWithFunction:error:"), kernel, mut error)
+    if pipeline == 0 { metal_error("pipeline creation failed", error[0]); return 0 }
+    if get(pipeline, c"maxTotalThreadsPerThreadgroup") < TILE * TILE {
+        metal_error("kernel cannot run 16 by 16 threads", 0)
+        send(pipeline, c"release")
+        return 0
+    }
+    pipeline
+}
+
+// Keep one cached pipeline per App. A second window retains the cached
+// object. Replacing the cache does not invalidate already-open windows.
+priv fn app_pipeline(app: App, shader: str) -> u64 needs { Mac } {
+    let source = ns_text(shader)
+    let owner = app.delegate_id
+    let key = Mac.sel(c"hemlockKernelSource")
+    let value = Mac.sel(c"hemlockComputePipeline")
+    let previous = Mac.association(owner, key)
+    if previous != 0 && Mac.one(previous, Mac.sel(c"isEqualToString:"), source) != 0 {
+        return get(Mac.association(owner, value), c"retain")
+    }
+    let pipeline = make_pipeline(app.device, source)
+    if pipeline != 0 {
+        Mac.associate(owner, key, source, 1)
+        Mac.associate(owner, value, pipeline, 1)
+    }
+    pipeline
+}
+
+/// Create a window for a compute renderer. The kernel writes directly into
+/// its Metal drawable. No CPU framebuffer or full-frame upload is allocated.
+pub fn open_gpu(app: App, options: Options, shader: str) -> Window needs { Mac } {
+    if app.device == 0 || shader.is_empty() { return Window.empty() }
+    let pool = Mac.push()
+    defer Mac.pop(pool)
+    let pipeline = app_pipeline(app, shader)
+    if pipeline == 0 { return Window.empty() }
+    let win = open_window(app, options, pipeline)
+    if !win.reserve_gpu(INITIAL_COMMAND_BYTES) { close(mut win) }
+    move win
+}
+
+/// Offscreen, shader-writable BGRA8 texture with explicit CPU readback. This
+/// target does not create NSApplication, activate a window or join a run loop.
+pub fn gpu_target(width: u64, height: u64, shader: str) -> Window needs { Mac } {
+    if width < 1 || height < 1 || width > 16384 || height > 16384 || shader.is_empty() { return Window.empty() }
+    let pool = Mac.push()
+    defer Mac.pop(pool)
+    let device = Mac.device()
+    if device == 0 { metal_error("device unavailable", 0); return Window.empty() }
+    let queue = get(device, c"newCommandQueue")
+    let descriptor = get(Mac.cls(c"MTLTextureDescriptor"), c"new")
+    set(descriptor, c"setTextureType:", 2)
+    set(descriptor, c"setPixelFormat:", 80)
+    set(descriptor, c"setWidth:", width)
+    set(descriptor, c"setHeight:", height)
+    set(descriptor, c"setStorageMode:", 0)
+    set(descriptor, c"setUsage:", 2)
+    let target = Mac.one(device, Mac.sel(c"newTextureWithDescriptor:"), descriptor)
+    send(descriptor, c"release")
+    if queue == 0 || target == 0 {
+        metal_error("offscreen target allocation failed", 0)
+        send(target, c"release")
+        send(queue, c"release")
+        send(device, c"release")
+        return Window.empty()
+    }
+    let pipeline = make_pipeline(device, ns_text(shader))
+    let win = Window { device, queue, pipeline, target, pixel_width:width, pixel_height:height,
+        width:width.to_i32(), height:height.to_i32(), scale:1.0 }
+    if pipeline == 0 || !win.reserve_gpu(INITIAL_COMMAND_BYTES) { close(mut win) }
+    move win
+}
+
+pub fn Window.gpu_ready(win: Window) -> bool {
+    win.pipeline != 0 && win.commands != 0 && win.pixel_width > 0 && win.pixel_height > 0
+}
+
+/// The address is unavailable while the GPU owns it. Acquire it again after
+/// refresh, a successful reservation or an offscreen draw.
+pub fn Window.gpu_buffer(win: Window) -> u64 {
+    if win.transfer == 0 { win.commands } else { 0 }
+}
+
+pub fn Window.gpu_capacity(win: Window) -> u64 {
+    if win.pipeline != 0 { win.capacity } else { 0 }
+}
+
+pub fn Window.gpu_device(win: Window) -> u64 { win.device }
+
+pub fn Window.gpu_queue(win: Window) -> u64 { win.queue }
+
+/// Grow the shared command arena, retaining existing bytes. The previous
+/// allocation remains usable on failure. No allocation on a warm frame.
+pub fn Window.reserve_gpu(mut win: Window, bytes: u64) -> bool needs { Mac } {
+    if win.pipeline == 0 { return false }
+    finish_transfer(mut win)
+    if bytes <= win.capacity { return true }
+    let maximum = get(win.device, c"maxBufferLength")
+    if bytes > maximum { return false }
+    let capacity = std.num.min(maximum, std.num.max(bytes, win.capacity + win.capacity / 2))
+    let buffer = Mac.two(win.device, Mac.sel(c"newBufferWithLength:options:"), capacity, 0)
+    let commands = get(buffer, c"contents")
+    if commands == 0 { send(buffer, c"release"); return false }
+    if win.commands != 0 { let _ = Mac.copy_bytes(commands, win.commands, win.capacity) }
+    send(win.buffer, c"release")
+    win.commands = commands
+    win.buffer = buffer
+    win.capacity = capacity
+    true
+}
+
+priv fn encode(win: Window, texture: u64) -> std.ffi.Ptr<u8> needs { Mac } {
+    if texture == 0 || get(texture, c"width") != win.pixel_width || get(texture, c"height") != win.pixel_height {
+        return std.ffi.Ptr<u8>.null()
+    }
+    let cmd = Mac.command_obj(win.queue, Mac.sel(c"commandBuffer"))
+    let encoder = get(cmd.raw(), c"computeCommandEncoder")
+    if encoder == 0 { return std.ffi.Ptr<u8>.null() }
+    set(encoder, c"setComputePipelineState:", win.pipeline)
+    Mac.bind_buffer(encoder, Mac.sel(c"setBuffer:offset:atIndex:"), win.buffer, 0, 0)
+    Mac.bind_texture(encoder, Mac.sel(c"setTexture:atIndex:"), texture, 0)
+    let groups = Triple { x:(win.pixel_width + TILE - 1) / TILE, y:(win.pixel_height + TILE - 1) / TILE, z:1 }
+    Mac.dispatch(encoder, Mac.sel(c"dispatchThreadgroups:threadsPerThreadgroup:"), groups, Triple { x:TILE, y:TILE, z:1 })
+    send(encoder, c"endEncoding")
+    cmd
+}
+
+/// Present asynchronously. Refresh will fence the next use of the shared
+/// arena. An unavailable or stale drawable is retried on a later refresh.
+pub fn present_gpu(mut win: Window) -> bool needs { Mac } {
+    if !win.gpu_ready() || win.id == 0 || win.transfer != 0 { return false }
+    if flag(win.id, c"isMiniaturized") { win.redraw = true; return false }
+    let drawable = get(win.layer_id, c"nextDrawable")
+    let cmd = encode(win, get(drawable, c"texture"))
+    if cmd.is_null() { win.redraw = true; return false }
+    set(cmd.raw(), c"presentDrawable:", drawable)
+    win.transfer = get(cmd.raw(), c"retain")
+    send(cmd.raw(), c"commit")
+    true
+}
+
+/// Submit one offscreen frame and wait for completion. Reading pixels is
+/// a separate operation so measurements can exclude the diagnostic copy.
+pub fn draw_gpu(mut win: Window) -> bool needs { Mac } {
+    if !win.gpu_ready() || win.target == 0 { return false }
+    let pool = Mac.push()
+    defer Mac.pop(pool)
+    win.completed = false
+    win.elapsed = 0
+    let cmd = encode(win, win.target)
+    if cmd.is_null() { return false }
+    send(cmd.raw(), c"commit")
+    send(cmd.raw(), c"waitUntilCompleted")
+    if get(cmd.raw(), c"status") != 4 { metal_error("offscreen draw failed", get(cmd.raw(), c"error")); return false }
+    let start = Mac.gpu_start(cmd)
+    let end = Mac.gpu_end(cmd)
+    if start > 0.0 && end > start { win.elapsed = ((end - start) * 1000000000.0).round().to_u64() }
+    win.completed = true
+    true
+}
+
+/// GPU execution time of the last successful offscreen draw, in nanoseconds.
+/// Zero when the command buffer did not expose timestamps.
+pub fn Window.gpu_time_ns(win: Window) -> u64 { win.elapsed }
+
+/// Copy a completed offscreen texture into caller-owned BGRA8 memory. The
+/// destination must be writable for at least pixel_height rows of stride bytes.
+pub fn read_gpu(win: Window, dst: u64, stride: u64) -> bool needs { Mac } {
+    if !win.completed || dst == 0 || stride < win.pixel_width * 4 || stride % 4 != 0 { return false }
+    if stride > (0xffffffffffffffffu64 - dst) / win.pixel_height { return false }
+    let area = Region { origin:Triple {}, size:Triple { x:win.pixel_width, y:win.pixel_height, z:1 } }
+    Mac.read_texture(win.target, Mac.sel(c"getBytes:bytesPerRow:fromRegion:mipmapLevel:"), dst, stride, area, 0)
+    true
+}

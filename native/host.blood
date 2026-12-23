@@ -29,8 +29,9 @@ pub struct Options {
     minimizable: bool = true
 }
 
-/// The framebuffer is owned by the window. Reacquire its address after a
-/// resize, and do not access it across present or close.
+/// The window owns its backing storage. A compute window exposes its command
+/// mapping through gpu_buffer() and leaves pixels and stride zero. A bitmap
+/// window exposes pixels instead. Reacquire the mapping after refresh.
 pub struct Window {
     id: u64 = 0
     width: i32 = 0
@@ -47,6 +48,11 @@ pub struct Window {
     priv buffer: u64 = 0
     priv capacity: u64 = 0
     priv transfer: u64 = 0
+    priv pipeline: u64 = 0
+    priv commands: u64 = 0
+    priv target: u64 = 0
+    priv elapsed: u64 = 0
+    priv completed: bool = false
     priv redraw: bool = false
     priv lights_x: i32 = 0
     priv lights_y: i32 = 0
@@ -93,9 +99,7 @@ pub fn stop(mut app: App) needs { Mac } {
 }
 
 pub fn open(app: App, options: Options) -> Window needs { Mac } {
-    let bytes = std.bytes.of_str(options.title)
-    open_window(app, bytes.view_of(), options.width, options.height, options.min_width, options.min_height,
-        options.display, options.sidebar, options.lights_x, options.lights_y, options.resizable, options.minimizable)
+    open_window(app, options, 0)
 }
 
 priv fn centered(screen: Rect, width: i32, height: i32) -> Rect {
@@ -104,26 +108,29 @@ priv fn centered(screen: Rect, width: i32, height: i32) -> Rect {
     Rect { x: (screen.x + (screen.w - w) * 0.5).floor(), y: (screen.y + (screen.h - h) * 0.5).floor(), w, h }
 }
 
-priv fn open_window(app: App, title: [u8], width: i32, height: i32, min_width: i32, min_height: i32,
-    display: u64, sidebar: bool, lights_x: i32, lights_y: i32, resizable: bool, minimizable: bool) -> Window needs { Mac } {
+priv fn open_window(app: App, options: Options, pipeline: u64) -> Window needs { Mac } {
+    let display = options.display
+    let min_width = options.min_width
+    let min_height = options.min_height
+    let sidebar = options.sidebar
     let screens = get(Mac.cls(c"NSScreen"), c"screens")
     let screen = if display < get(screens, c"count") {
         Mac.one(screens, Mac.sel(c"objectAtIndex:"), display)
     } else {
         get(Mac.cls(c"NSScreen"), c"mainScreen")
     }
-    let rect = centered(frame(screen), std.num.max(width, min_width), std.num.max(height, min_height))
+    let rect = centered(frame(screen), std.num.max(options.width, min_width), std.num.max(options.height, min_height))
     // Titled, closable and full-size content. Standard buttons are retained.
     let style = 32771u64
-    if resizable { style |= 8 }
-    if minimizable { style |= 4 }
+    if options.resizable { style |= 8 }
+    if options.minimizable { style |= 4 }
     let id = Mac.window_init(alloc(c"NSWindow"), Mac.sel(c"initWithContentRect:styleMask:backing:defer:"),
         rect, style, 2, 0)
     assert id != 0
     set_flag(id, c"setReleasedWhenClosed:", false)
     set(id, c"setDelegate:", app.delegate_id)
     set_flag(id, c"setMovableByWindowBackground:", false)
-    set(id, c"setTitle:", string(title))
+    set(id, c"setTitle:", ns_text(options.title))
     set_flag(id, c"setTitlebarAppearsTransparent:", true)
     set(id, c"setTitleVisibility:", 1)
     set_flag(id, c"setAcceptsMouseMovedEvents:", true)
@@ -157,7 +164,7 @@ priv fn open_window(app: App, title: [u8], width: i32, height: i32, min_width: i
         send(app.id, c"activate")
     }
     let win = Window { id, view, layer_id, device:app.device, queue:app.queue,
-        lights_x, lights_y, capture:app.capture }
+        lights_x:options.lights_x, lights_y:options.lights_y, capture:app.capture, pipeline }
     let _ = resize(mut win)
     win
 }
@@ -188,7 +195,7 @@ priv fn lights(win: Window) needs { Mac } {
     Mac.set_frame(zoom_btn, sel, c)
 }
 
-/// Call before painting. Acquire the shared buffer after any previous blit,
+/// Call before painting. Acquire the shared buffer after any previous frame,
 /// then update the backing dimensions and report whether a redraw is needed.
 pub fn refresh(mut win: Window) -> bool needs { Mac } {
     if win.id == 0 { return false }
@@ -218,12 +225,20 @@ pub fn drag(win: Window) needs { Mac } {
 }
 
 pub fn close(mut win: Window) needs { Mac } {
+    finish_transfer(mut win)
     if win.id != 0 {
-        finish_transfer(mut win)
         set(win.id, c"setDelegate:", 0)
         if visible(win) { send(win.id, c"close") }
-        send(win.buffer, c"release")
         send(win.id, c"release")
-        win = Window {}
     }
+    send(win.buffer, c"release")
+    send(win.pipeline, c"release")
+    if win.target != 0 {
+        // Offscreen targets own their queue and device. The App owns them
+        // for regular windows and outlives all its presentations.
+        send(win.target, c"release")
+        send(win.queue, c"release")
+        send(win.device, c"release")
+    }
+    win = Window {}
 }
