@@ -24,6 +24,29 @@ test "menu sender tags preserve physical keys and keyboard modifiers" {
     assert cmd.kind == 102 && cmd.key == 21 && !cmd.command && !cmd.option
 }
 
+test "idle polling creates no callback queues and queued URLs survive a pool drain" {
+    provide { Mac } {
+        let pool = Mac.push()
+        defer Mac.pop(pool)
+        let owner = get(Mac.cls(c"NSObject"), c"new")
+        defer send(owner, c"release")
+        let app = App { id:owner }
+        assert read_menu(app).kind == 0
+        assert external_event(app).kind == 0
+        assert Mac.association(owner, Mac.sel(c"hemlockCommands")) == 0
+        assert Mac.association(owner, Mac.sel(c"hemlockOpen")) == 0
+        assert Mac.association(owner, Mac.sel(c"hemlockDrops")) == 0
+        let transient = Mac.push()
+        let queue = pending(owner, c"hemlockOpen")
+        set(queue, c"addObject:", file_url("/tmp/queued"))
+        Mac.pop(transient)
+        let saved = Mac.association(owner, Mac.sel(c"hemlockOpen"))
+        let paths = paths_from(saved)
+        assert paths.len() == 1 && paths[0] == "/tmp/queued"
+        assert Mac.association(owner, Mac.sel(c"hemlockDrops")) == 0
+    }
+}
+
 test "drop destinations never propose moving from a copy-only source" {
     assert operation(1, false) == 1 && operation(1, true) == 1
     assert operation(17, false) == 16 && operation(17, true) == 1

@@ -3,7 +3,7 @@ namespace hemlock.native
 // Both drawable and readback paths use this ABI. Each thread covers one
 // pixel. Shaders reject overhanging threads in the final 16 by 16 groups.
 priv const TILE: u64 = 16
-priv const INITIAL_COMMAND_BYTES: u64 = 2097152
+priv const INITIAL_COMMAND_BYTES: u64 = 1048576
 
 priv fn metal_error(context: str, error: u64) needs { Mac } {
     let detail = if error == 0 { "" } else { " — ${string_value(get(error, c"localizedDescription"))}" }
@@ -127,6 +127,16 @@ pub fn Window.gpu_queue(win: Window) -> u64 { win.queue }
 /// Grow the shared command arena, retaining existing bytes. The previous
 /// allocation remains usable on failure. No allocation on a warm frame.
 pub fn Window.reserve_gpu(mut win: Window, bytes: u64) -> bool needs { Mac } {
+    grow_gpu(mut win, bytes, true)
+}
+
+/// Grow a mapping that will be reset before use. No previous data is
+/// copied on growth. On allocation failure the old mapping stays intact.
+pub fn Window.replace_gpu(mut win: Window, bytes: u64) -> bool needs { Mac } {
+    grow_gpu(mut win, bytes, false)
+}
+
+priv fn grow_gpu(mut win: Window, bytes: u64, preserve: bool) -> bool needs { Mac } {
     if win.pipeline == 0 { return false }
     finish_transfer(mut win)
     if bytes <= win.capacity { return true }
@@ -136,7 +146,7 @@ pub fn Window.reserve_gpu(mut win: Window, bytes: u64) -> bool needs { Mac } {
     let buffer = Mac.two(win.device, Mac.sel(c"newBufferWithLength:options:"), capacity, 0)
     let commands = get(buffer, c"contents")
     if commands == 0 { send(buffer, c"release"); return false }
-    if win.commands != 0 { let _ = Mac.copy_bytes(commands, win.commands, win.capacity) }
+    if preserve && win.commands != 0 { let _ = Mac.copy_bytes(commands, win.commands, win.capacity) }
     send(win.buffer, c"release")
     win.commands = commands
     win.buffer = buffer

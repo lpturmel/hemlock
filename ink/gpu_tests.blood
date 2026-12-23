@@ -42,7 +42,7 @@ test "overflow invalidates a frame and a fresh recording safely reuses the same 
         let d = memory.bitmap_data()
         reset_gpu(d,524288)
         let full = begin_gpu(d,524288,64,64,1.0)
-        assert full.reserve_atlas(65536)!=0
+        assert full.reserve_atlas(524288/4-ATLAS)!=0
         full.fill(0.0,0.0,3.0,3.0,0.0,0xffffffff)
         full.end()
         assert !full.gpu_ok()
@@ -69,13 +69,95 @@ test "atlas reuses translated glyph coverage, separates smoothing and discards a
             c.text("Forest",4.25,14.0+k.to_f32(),88.0,13.0,400,0xfafafaff)
             c.end()
             assert c.gpu_ok()
-            if k==0 { used = word(d,3); assert used>65536 }
+            if k==0 { used = word(d,3); assert used>ATLAS.to_u32() }
             if k==1 { assert word(d,3)==used }
             if k==2 { assert word(d,3)>used }
         }
         let retina = begin_gpu(d,524288,376,136,2.0)
-        assert word(d,3)==65536
+        assert word(d,3)==ATLAS.to_u32()
         retina.end()
         assert retina.gpu_ok()
+    }
+}
+
+test "compact glyph planes match the independent RGBX scratchpad at both scales" {
+    provide { Graphics } {
+        let memory = mapping()
+        defer memory.end()
+        let d = memory.bitmap_data()
+        for scale in [1.0f64, 2.0f64] {
+            let reference = begin(0,512,96,2048,scale)
+            defer reference.end()
+            for smooth in [true,false] {
+                reset_gpu(d,524288)
+                let c = begin_gpu(d,524288,512,96,scale)
+                reference.smoothing = smooth
+                c.smoothing = smooth
+                reference.clear()
+                reference.text("Daffy 23",2.25,21.5,190.0,15.0,400,0xfafafaff)
+                c.text("Daffy 23",2.25,21.5,190.0,15.0,400,0xfafafaff)
+                c.end()
+                assert c.gpu_ok()
+                let cmd = word(d,4).to_u64()
+                assert word(d,cmd+8)==5
+                let src = word(d,cmd+9).to_u64()
+                let tracks = word(d,cmd+11).to_u64()
+                let w = word(d,cmd+6).to_u64()
+                let h = word(d,cmd+7).to_u64()
+                assert w>16 && w<=512 && tracks==if scale==1.0 { 2u64 } else { 1u64 }
+                assert word(d,3).to_u64()==ATLAS+(w*h*tracks+w+3)/4+12
+                let row = [0u32;512]
+                for j in 0..h*tracks {
+                    let _ = Draw.read_row(mut row,reference.scratch_data+4096*j,w*4)
+                    for i in 0..w {
+                        let p = row[i]
+                        let expected = std.num.max(p&255,std.num.max((p>>8)&255,(p>>16)&255))
+                        let index = j*w+i
+                        let packed = word(d,src+index/4)
+                        assert ((packed>>((index%4)*8).to_u32())&255)==expected
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "mask storage preserves ten-bit coverage and odd final pixels" {
+    provide { Graphics } {
+        let memory = mapping()
+        defer memory.end()
+        let d = memory.bitmap_data()
+        reset_gpu(d,524288)
+        let c = begin_gpu(d,524288,24,24,1.0)
+        c.mask("0102ff0405060708ab",0.0,0.0,3,0xffffffff)
+        c.mask("!Fy",8.0,0.0,1,0xffffffff)
+        c.end()
+        assert c.gpu_ok()
+        assert word(d,3).to_u64()==ATLAS+6
+        assert word(d,ATLAS)==0x00020001
+        assert word(d,ATLAS+4)==0xab
+        assert word(d,ATLAS+5)==1020
+    }
+}
+
+test "cache keys distinguish fractional scales and independently encode font size and weight" {
+    provide { Graphics } {
+        let memory = mapping()
+        defer memory.end()
+        let d = memory.bitmap_data()
+        reset_gpu(d,524288)
+        let a = begin_gpu(d,524288,160,80,1.0)
+        let regular = 13.0f32
+        let bold = std.f32.from_bits(regular.to_bits() ^ 400 ^ 700)
+        a.text("Test",0.0,22.0,158.0,regular,400,0xffffffff)
+        let first = word(d,3)
+        a.text("Test",0.0,22.0,158.0,bold,700,0xffffffff)
+        assert word(d,3)>first
+        a.end()
+        let scale = 1.000000001f64
+        assert scale.to_f32() == 1.0
+        let b = begin_gpu(d,524288,160,80,scale)
+        assert word(d,3).to_u64() == ATLAS
+        b.end()
     }
 }

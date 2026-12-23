@@ -1,8 +1,8 @@
 namespace hemlock.ink
 
-// CoreText applies its stem darkening only in an opaque RGB context.
+// CoreText requires an opaque context for stem darkening.
 // Position glyphs on a four-phase grid in device space. Use the brightest
-// component for neutral coverage so color fringes never reach the canvas.
+// component on RGB surfaces and neutral coverage on DeviceGray.
 // Fall back to full CoreText drawing for color fonts and large runs.
 fn Canvas.draw_glyphs(c: Canvas, line: u64, x: f64, baseline: f64, size: f64, color: u32) -> bool needs { Graphics } {
     let line_width = Draw.measure(line, 0, 0, 0)

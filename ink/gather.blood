@@ -1,0 +1,102 @@
+namespace hemlock.ink
+
+// AppKit often returns a 256 or 1024 pixel icon for a 16 or 72 point
+// request. When the source is more than twice the display resolution,
+// only two rows and columns at each destination coordinate can contribute
+// to the bilinear filter. Gather those texels once on the image worker.
+// Premultiplied bytes, interpolation and final rounding remain unchanged.
+fn gather_icon(move image: Image, target: u64) -> Image needs { Images } {
+    let side = image.width
+    if target == 0 || side != image.height || side > 1024 || target >= 512 ||
+        image.pixels == 0 || image.original != 0 || target * 2 >= side {
+        return move image
+    }
+    let width = target * 2
+    let stride = width * 4
+    let length = stride * width
+    let data = Images.new_data(0, length)
+    if data == 0 { return move image }
+    Images.set_length(data, length)
+    let dst = Images.mutable_bytes(data)
+    if dst == 0 {
+        Images.release(data)
+        return move image
+    }
+    let offsets = [0u64;512]
+    for i in 0..target {
+        offsets[i] = sample_index(i.to_i64(), target.to_i64(), side) >> 8
+    }
+    let row = [0u32;1024]
+    let out = [0u32;1024]
+    for y in 0..width {
+        let sy = offsets[y/2] + y%2
+        let _ = Images.read_pixels(mut row, image.pixels + sy * image.stride, side * 4)
+        for x in 0..target {
+            let sx = offsets[x]
+            out[2*x] = row[sx]
+            out[2*x+1] = row[sx+1]
+        }
+        let _ = Images.write_pixels(dst + y * stride, out, stride)
+    }
+    image.release()
+    Image { handle:data, pixels:dst, stride, width, height:width, original:side }
+}
+
+test "gathered icons preserve full source filtering, clipping and fractional coordinates" {
+    provide { Graphics } {
+        let side = 256u64
+        let data = Images.new_data(0,side*side*4)
+        assert data != 0
+        Images.set_length(data,side*side*4)
+        let src = Images.mutable_bytes(data)
+        assert src != 0
+        let line = [0u32;256]
+        for y in 0..side {
+            for x in 0..side {
+                let alpha = ((x*5+y*9)%256).to_u32()
+                line[x] = (alpha << 24) | ((alpha/2) << 16) | (std.num.min(x.to_u32(),alpha) << 8) | std.num.min(y.to_u32(),alpha)
+            }
+            let _ = Images.write_pixels(src+y*side*4,line,side*4)
+        }
+        let icon = Image { handle:data,pixels:src,stride:side*4,width:side,height:side }
+        defer icon.release()
+        for (size,scale) in [(18.0f32,1.0f64),(31.0,1.5),(39.0,2.0),(72.0,1.0),(127.0,1.0),(128.0,1.0)] {
+            let target = icon_target(scale,size).to_u64()
+            let packed = gather_icon(icon.retain(),target)
+            defer packed.release()
+            assert packed.width == 2*target
+            assert packed.original == if target == 128 { 0u64 } else { side }
+            let a = begin(0,160,160,640,scale)
+            let b = begin(0,160,160,640,scale)
+            defer a.end()
+            defer b.end()
+            a.clear()
+            b.clear()
+            a.clip(3.0,0.0,140.0,144.0)
+            b.clip(3.0,0.0,140.0,144.0)
+            a.paint_rounded(icon,0.25,0.5,size,size,3.5)
+            b.paint_rounded(packed,0.25,0.5,size,size,3.5)
+            a.restore()
+            b.restore()
+            assert Draw.different(a.bitmap_data(),b.bitmap_data(),160*640)==0
+        }
+    }
+}
+
+test "background prefetch shares the paint key and distinguishes icon scale" {
+    provide { Graphics } {
+        let icons = Cache.new()
+        let c = begin(0,64,64,256,1.0)
+        defer c.end()
+        icons.prefetch_type("public.folder",18.0,1.0)
+        icons.type_icon(c,"public.folder",0.0,0.0,18.0)
+        icons.prefetch_type("public.folder",18.0,2.0)
+        icons.prefetch_type("public.folder",16.0,1.0)
+        assert icons.misses() == 3 && icons.jobs.len() == 3
+        icons.prefetch_image("photo",72.0,1.0)
+        icons.rounded_image(c,"photo",0.0,0.0,72.0,72.0,4.0)
+        assert icons.misses() == 4
+        icons.stop()
+        icons.release()
+    }
+}

@@ -11,6 +11,7 @@ struct Request {
     name: str
     source: Source
     side: u32
+    target: u32
     id: u64
 }
 
@@ -18,6 +19,7 @@ struct Slot {
     name: str
     source: Source
     side: u32
+    target: u32
     id: u64
     touched: u64
     image: Image = Image {}
@@ -28,6 +30,8 @@ struct Entries {
     slots: Vec<Slot> = []
     sequence: u64 = 0
     cost: u64 = 0
+    misses: u64 = 0
+    waiting: u64 = 0
 }
 
 pub struct Cache {
@@ -44,12 +48,12 @@ pub fn Cache.new() -> Cache {
     }
 }
 
-fn Entries.find(mut entries: Entries, source: Source, name: str, side: u32) -> Option<u64> {
+fn Entries.find(mut entries: Entries, source: Source, name: str, side: u32, target: u32) -> Option<u64> {
     entries.sequence += 1
     let i = 0u64
     while i < entries.slots.len() {
         let s = entries.slots[i]
-        if s.source == source && s.side == side && s.name == name {
+        if s.source == source && s.side == side && s.target == target && s.name == name {
             entries.slots[i].touched = entries.sequence
             return .Some(i)
         }
@@ -80,19 +84,21 @@ fn Entries.evict(mut entries: Entries) -> bool needs { Images } {
     true
 }
 
-fn Cache.request(cache: Cache, source: Source, name: str, side: u32) -> Image needs { Images } {
+fn Cache.request(cache: Cache, source: Source, name: str, side: u32, target: u32) -> Image needs { Images } {
     if name.is_empty() || side == 0 { return Image {} }
     cache.table.with() { mut table =>
-        if table.find(source, name, side) is .Some(i) {
+        if table.find(source, name, side, target) is .Some(i) {
             let image = table.slots[i].image
             if image.valid() { return image.retain() }
             return Image {}
         }
+        table.misses += 1
         if table.slots.len() >= 512 && !table.evict() { return Image {} }
         let id = table.sequence
-        let req = Request { name: name.clone(), source: source, side: side, id: id }
+        let req = Request { name: name.clone(), source: source, side: side, target: target, id: id }
         if cache.jobs.try_send(move req).is_ok() {
-            table.slots.push(Slot { name: name.clone(), source: source, side: side, id: id, touched: id })
+            table.waiting += 1
+            table.slots.push(Slot { name: name.clone(), source: source, side: side, target: target, id: id, touched: id })
         }
         Image {}
     }
@@ -106,8 +112,12 @@ fn Cache.publish(cache: Cache, id: u64, move image: Image) needs { Images } {
             if entries.slots[i].id == id {
                 let img = image.retain()
                 entries.cost += img.cost()
+                entries.waiting -= 1
                 entries.slots[i].pending = false
                 entries.slots[i].image = move img
+                // Signal before releasing the table so busy() cannot see
+                // an empty queue between the last completion and its wake.
+                let _ = cache.wake.try_send(true)
                 while entries.cost > 67108864 {
                     if !entries.evict() { break }
                 }
@@ -117,7 +127,6 @@ fn Cache.publish(cache: Cache, id: u64, move image: Image) needs { Images } {
         }
     }
     image.release()
-    let _ = cache.wake.try_send(true)
 }
 
 /// Run inside a fork in the same scope as the event loop. More than one
@@ -134,12 +143,17 @@ pub fn Cache.serve(cache: Cache) needs { Images } {
                 if thumb.valid() { move thumb } else { file_icon(req.name, req.side.to_f32()) }
             }
         }
-        cache.publish(req.id, move img)
+        cache.publish(req.id, gather_icon(move img, req.target.to_u64()))
     }
 }
 
 /// Returns true once for each burst of loaded images. Redraw when true.
 pub fn Cache.poll(cache: Cache) -> bool { cache.wake.try_recv().is_ok() }
+
+/// True while the worker owes a result or a repaint is queued.
+pub fn Cache.busy(cache: Cache) -> bool {
+    cache.table.with() { mut entries => entries.waiting != 0 || cache.wake.len() != 0 }
+}
 
 /// Stop accepting requests. Join workers before calling release().
 pub fn Cache.stop(cache: Cache) { cache.jobs.close() }
@@ -152,6 +166,7 @@ pub fn Cache.clear(cache: Cache) needs { Images } {
             slot.image.release()
         }
         entries.cost = 0
+        entries.waiting = 0
     }
 }
 
@@ -163,18 +178,51 @@ pub fn Cache.release(move cache: Cache) needs { Images } {
     wake.release()
 }
 
+fn icon_target(scale: f64, size: f32) -> u32 {
+    let side = (size.to_f64() * scale).round()
+    // Sources normalized by icon_storage have at most 1024 pixels per axis.
+    if side >= 1.0 && side < 512.0 { side.to_u32() } else { 0 }
+}
+
 fn icon_tier(size: f32) -> u32 {
     if size <= 20.0 { 16 } else if size <= 128.0 { 64 } else { 256 }
 }
 
+/// Count lookups that required an uncached image, including failed sends.
+/// Useful for verifying that warmed rendering tests have every image.
+pub fn Cache.misses(cache: Cache) -> u64 {
+    cache.table.with() { mut entries => entries.misses }
+}
+
+/// Queue bounded background work using the same keys as painting. Repeated
+/// requests share a pending slot and a change in scale selects a fresh one.
+pub fn Cache.prefetch_icon(cache: Cache, path: str, size: f32, scale: f64) needs { Graphics } {
+    cache.request(.File, path, icon_tier(size), icon_target(scale,size)).release()
+}
+
+pub fn Cache.prefetch_type(cache: Cache, kind: str, size: f32, scale: f64) needs { Graphics } {
+    cache.request(.Type, kind, icon_tier(size), icon_target(scale,size)).release()
+}
+
+pub fn Cache.prefetch_image(cache: Cache, path: str, side: f32, scale: f64) needs { Graphics } {
+    if side > 0.0 && scale > 0.0 {
+        cache.request(.Thumb, path, thumbnail_tier(side,scale), 0).release()
+    }
+}
+
+fn thumbnail_tier(side:f32, scale:f64) -> u32 {
+    let px = (side.to_f64() * scale).ceil().to_u32()
+    if px <= 64 { 64u32 } else if px <= 256 { 256u32 } else if px <= 1024 { 1024u32 } else { 2048u32 }
+}
+
 pub fn Cache.icon(cache: Cache, c: Canvas, path: str, x: f32, y: f32, size: f32) needs { Graphics } {
-    let img = cache.request(.File, path, icon_tier(size))
+    let img = cache.request(.File, path, icon_tier(size), icon_target(c.scale, size))
     c.paint(img, x, y, size, size)
     img.release()
 }
 
 pub fn Cache.type_icon(cache: Cache, c: Canvas, kind: str, x: f32, y: f32, size: f32) needs { Graphics } {
-    let img = cache.request(.Type, kind, icon_tier(size))
+    let img = cache.request(.Type, kind, icon_tier(size), icon_target(c.scale, size))
     c.paint(img, x, y, size, size)
     img.release()
 }
@@ -186,9 +234,7 @@ pub fn Cache.image(cache: Cache, c: Canvas, path: str, x: f32, y: f32, w: f32, h
 pub fn Cache.rounded_image(cache: Cache, c: Canvas, path: str, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Graphics } {
     if w <= 0.0 || h <= 0.0 { return }
     let side = if w > h { w } else { h }
-    let px = (side.to_f64() * c.scale).ceil().to_u32()
-    let bucket = if px <= 64 { 64u32 } else if px <= 256 { 256u32 } else if px <= 1024 { 1024u32 } else { 2048u32 }
-    let img = cache.request(.Thumb, path, bucket)
+    let img = cache.request(.Thumb, path, thumbnail_tier(side,c.scale), 0)
     c.paint_rounded(img, x, y, w, h, radius)
     img.release()
 }
@@ -200,12 +246,12 @@ test "off-thread lookup deduplicates pending rows and closes cleanly" {
         c.clear()
         cache.type_icon(c, "public.folder", 0.0, 0.0, 16.0)
         cache.type_icon(c, "public.folder", 0.0, 0.0, 16.0)
-        assert cache.jobs.len() == 1
+        assert cache.busy() && cache.jobs.len() == 1
         assert c.pixel(8, 8) == 0
         scope {
             let worker = fork { cache.serve() }
             assert cache.wake.recv_timeout(5000000000).is_ok()
-            assert !cache.poll()
+            assert !cache.poll() && !cache.busy()
             cache.type_icon(c, "public.folder", 0.0, 0.0, 16.0)
             assert c.pixel(8, 8) != 0
             assert cache.jobs.len() == 0

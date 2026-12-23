@@ -10,21 +10,26 @@ priv fn mix_key(seed:u64, value:u64) -> u64 {
 priv fn text_key(label:str, seed:u64) -> u64 {
     let result = seed
     for i in 0..label.len() { result = mix_key(result,label.byte(i).to_u64()) }
-    // Avalanche before choosing a bucket. Keep zero as the empty sentinel.
+    finish_key(result)
+}
+
+// Include the high bits of aligned image addresses when choosing a bucket.
+priv fn finish_key(value:u64) -> u64 {
+    let result = value
     result = (result ^ (result >> 32)).wrapping_mul(0x9e3779b97f4a7c15u64)
     (result ^ (result >> 29)) | 1
 }
 
 priv fn entry(d:u64, key:u64, kind:u32) -> u64 needs { Graphics } {
-    let base = 8192 + ((key >> 1) % 896) * 64
+    let base = INDEX + ((key >> 1) % BUCKETS) * 4 * ENTRY_WORDS
     let lo = (key & 0xffffffff).to_u32()
     let hi = (key >> 32).to_u32()
     for i in 0..4 {
-        let at = base + i * 16
+        let at = base + i * ENTRY_WORDS
         let first = word(d,at)
         if first == 0 || (first == lo && word(d,at+1) == hi && word(d,at+2) == kind) { return at }
     }
-    base + ((key >> 23) & 3)*16
+    base + ((key >> 23) & 3)*ENTRY_WORDS
 }
 
 priv fn found(d:u64, slot:u64, key:u64, kind:u32) -> bool needs { Graphics } {
@@ -36,7 +41,7 @@ priv fn save(d:u64, slot:u64, key:u64, kind:u32, value:u32) needs { Graphics } {
 }
 
 fn Canvas.gpu_measure(c:Canvas, label:str, size:f32, weight:u32) -> f32 needs { Graphics } {
-    let key = text_key(label,mix_key(size.to_bits().to_u64(),weight.to_u64()))
+    let key = text_key(label,(size.to_bits().to_u64()<<32) | weight.to_u64())
     let at = entry(c.gpu,key,1)
     if found(c.gpu,at,key,1) { return std.f32.from_bits(word(c.gpu,at+3)) }
     let line = shape(label,face(size,weight))
@@ -54,7 +59,7 @@ fn Canvas.gpu_reuse_text(c:Canvas,label:str,x:f32,y:f32,limit:f32,size:f32,weigh
     let ox = px.floor().to_i64()
     let oy = py.floor().to_i64()
     if ox < -BIAS || oy < -BIAS || ox > BIAS || oy > BIAS { return true }
-    let key = mix_key(size.to_bits().to_u64(),weight.to_u64())
+    let key = (size.to_bits().to_u64()<<32) | weight.to_u64()
     key = mix_key(key,limit.to_bits().to_u64())
     key = mix_key(key,(px-px.floor()).to_bits())
     key = mix_key(key,(py-py.floor()).to_bits())
@@ -63,11 +68,12 @@ fn Canvas.gpu_reuse_text(c:Canvas,label:str,x:f32,y:f32,limit:f32,size:f32,weigh
     key = text_key(label,mix_key(key,color.to_u64()))
     let slot = entry(d,key,2)
     if found(d,slot,key,2) {
-        let left = ox + word(d,slot+4).to_i64() - BIAS
-        let top = oy + word(d,slot+5).to_i64() - BIAS
+        let run = word(d,slot+3).to_u64()
+        let left = ox + word(d,run).to_i64() - BIAS
+        let top = oy + word(d,run+1).to_i64() - BIAS
         let args = [0u32;8]
-        let _ = Draw.read_row(mut args,d+(slot+8)*4,32)
-        c.record(left,top,word(d,slot+6).to_i64(),word(d,slot+7).to_i64(),args)
+        let _ = Draw.read_row(mut args,d+(run+4)*4,32)
+        c.record(left,top,word(d,run+2).to_i64(),word(d,run+3).to_i64(),args)
         return true
     }
     // Only the immediately following run can fill this slot. No state
@@ -83,24 +89,28 @@ priv fn Canvas.cache_run(c:Canvas,x:i64,y:i64,w:u64,h:u64,args:[u32;8]) needs { 
     let slot = word(d,11).to_u64()
     let dx = x + 2*BIAS - word(d,12).to_i64()
     let dy = y + 2*BIAS - word(d,13).to_i64()
-    if slot >= 8192 && slot+16 <= 65536 && dx >= 0 && dy >= 0 {
-        let _ = Draw.transfer(d+slot*4,d+32,16)
-        let _ = Draw.write_row(d+(slot+4)*4,[dx.to_u32(),dy.to_u32(),w.to_u32(),h.to_u32()],16)
-        let _ = Draw.write_row(d+(slot+8)*4,args,32)
+    if slot >= INDEX && slot+ENTRY_WORDS <= ATLAS && dx >= 0 && dy >= 0 {
+        let run = c.reserve_atlas(12)
+        if run == 0 { return }
+        let _ = Draw.transfer(d+slot*4,d+32,12)
+        put(d,slot+3,run.to_u32())
+        let _ = Draw.write_row(d+run*4,[dx.to_u32(),dy.to_u32(),w.to_u32(),h.to_u32()],16)
+        let _ = Draw.write_row(d+(run+4)*4,args,32)
     }
     c.record(x,y,w.to_i64(),h.to_i64(),args)
 }
 
 fn Canvas.gpu_glyph(c:Canvas,x:i64,y:i64,w:u64,h:u64,tracks:u64,color:u32,order:[u8]) needs { Graphics } {
-    // The two RGBX planes keep overlapping stems independent. Metal takes
-    // the maximum channel and composites them in the stored per-column order.
-    let start = c.reserve_atlas(w*h*tracks + (w+3)/4)
+    // Preserve independent stem coverage on each track. One byte per
+    // pixel per track, followed by one overlap order flag per column.
+    let n = w*h*tracks
+    let start = c.reserve_atlas((n+w+3)/4)
     if start == 0 { return }
-    let d = c.gpu
+    let dst = c.gpu+start*4
     for row in 0..h*tracks {
-        let _ = Draw.transfer(d+(start+row*w)*4,c.scratch_data+row*4096,w*4)
+        let _ = Draw.transfer(dst+row*w,c.scratch_data+row*1024,w)
     }
-    let _ = Draw.write_bytes(d+(start+w*h*tracks)*4,order,w)
+    let _ = Draw.write_bytes(dst+n,order,w)
     let a = paint_of(color,c.percent_alpha)
     c.cache_run(x,y,w,h,[5u32,start.to_u32(),color,tracks.to_u32(),a.opacity.to_bits(),0,0,0])
 }
@@ -122,11 +132,12 @@ priv fn Canvas.store_mask(c:Canvas,hex:str,size:u32,packed:bool) -> u64 needs { 
     let key = text_key(hex,size.to_u64())
     let slot = entry(c.gpu,key,3)
     if found(c.gpu,slot,key,3) && word(c.gpu,slot+4)==size { return word(c.gpu,slot+3).to_u64() }
-    let start = c.reserve_atlas(count)
+    let start = c.reserve_atlas((count+1)/2)
     if start == 0 { return 0 }
     let next = 1u64
     let remain = 0u32
     let value = 0u32
+    let pair = 0u32
     for i in 0..count {
         if packed {
             if remain == 0 {
@@ -143,8 +154,13 @@ priv fn Canvas.store_mask(c:Canvas,hex:str,size:u32,packed:bool) -> u64 needs { 
         } else {
             value = digit(hex.byte(i*2))*16+digit(hex.byte(i*2+1))
         }
-        put(c.gpu,start+i,value)
+        if i%2 == 0 {
+            pair = value
+        } else {
+            put(c.gpu,start+i/2,pair | (value<<16))
+        }
     }
+    if count%2 != 0 { put(c.gpu,start+count/2,pair) }
     save(c.gpu,slot,key,3,start.to_u32())
     put(c.gpu,slot+4,size)
     start
@@ -171,7 +187,7 @@ fn Canvas.gpu_mask(c:Canvas,hex:str,x:f32,y:f32,size:u32,color:u32) needs { Grap
 // Validate hits against immutable source bytes. A freed image handle can
 // be recycled by CoreGraphics, so a pointer alone is not an identity.
 priv fn Canvas.store_image(c:Canvas,source:u64,stride:u64,width:u64,height:u64) -> u64 needs { Graphics } {
-    let key = mix_key(mix_key(source,width),height) | 1
+    let key = finish_key(mix_key(mix_key(source,width),height))
     let slot = entry(c.gpu,key,4)
     if found(c.gpu,slot,key,4) && word(c.gpu,slot+4).to_u64() == width && word(c.gpu,slot+5).to_u64() == height {
         let offset = word(c.gpu,slot+3).to_u64()
@@ -215,7 +231,7 @@ fn Canvas.gpu_image(c:Canvas,image:Image,x:f64,y:f64,w:f64,h:f64,radius:f32) nee
     }
     if start == 0 { return }
     c.record((x*c.scale).round().to_i64(),(y*c.scale).round().to_i64(),(w*c.scale).round().to_i64(),(h*c.scale).round().to_i64(),
-        [6u32,start.to_u32(),image.width.to_u32(),image.height.to_u32(),(radius*c.scale.to_f32()).to_bits(),0,0,0])
+        [6u32,start.to_u32(),image.width.to_u32(),image.height.to_u32(),(radius*c.scale.to_f32()).to_bits(),image.original.to_u32(),0,0])
 }
 
 // CoreGraphics rounded fills use a different coverage convention than

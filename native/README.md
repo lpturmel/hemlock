@@ -10,7 +10,7 @@ Add the native and ink packages to your Blood workspace and declare both as depe
 
 Call `refresh` before recording. It waits for any previous command buffer that still owns the mapping and updates the drawable size. After `present_gpu` accepts a frame, `gpu_buffer()` returns zero until the next refresh. A transient drawable failure marks the window dirty for a later retry. The app should close the window on shutdown even if the last command buffer is still in flight.
 
-The initial mapping holds 2 MiB. Call `win.reserve_gpu(bytes)` to grow it before recording. The call retains the old contents and may change the address. Initialize the Ink atlas with `reset_gpu` after allocating or replacing a mapping. Check `c.gpu_ok()` after `c.end()`. On overflow, reset the atlas or grow the buffer and record the entire frame again before submitting it. A failed reservation leaves the old mapping intact.
+The initial mapping holds 1 MiB. Use `win.reserve_gpu(bytes)` to grow it and keep the existing data. If you will rebuild the entire atlas, use `win.replace_gpu(bytes)` to skip copying the old mapping on growth. Both calls leave the existing mapping intact on failure. Reacquire the address after a successful call. Initialize the Ink atlas with `reset_gpu` after allocating or replacing a mapping. Check `c.gpu_ok()` after `c.end()`. On overflow, reset the atlas or grow the buffer and record the entire frame again before submitting it.
 
 ## Compile during startup
 

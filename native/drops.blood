@@ -95,13 +95,15 @@ priv fn packet_number(packet: u64, index: u64) -> u64 needs { Mac } {
 }
 
 priv fn external_event(app: App) -> Event needs { Mac } {
-    let urls = pending(app.id, c"hemlockOpen")
+    // Only callbacks create queues. Sending count or firstObject to nil
+    // lets an idle poll handle missing and empty queues identically.
+    let urls = Mac.association(app.id, Mac.sel(c"hemlockOpen"))
     if get(urls, c"count") != 0 {
         let paths = paths_from(urls)
         send(urls, c"removeAllObjects")
         return Event { kind: 100, window:get(app.id, c"keyWindow"), paths:move paths }
     }
-    let drops = pending(app.id, c"hemlockDrops")
+    let drops = Mac.association(app.id, Mac.sel(c"hemlockDrops"))
     let packet = get(drops, c"firstObject")
     if packet == 0 { return Event {} }
     let event = event_for(101, packet_number(packet, 0), packet_number(packet, 1))
