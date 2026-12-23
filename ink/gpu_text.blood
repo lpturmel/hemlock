@@ -1,0 +1,118 @@
+namespace hemlock.ink
+
+@derive(Copy)
+priv struct ColorTile {
+    ctx: u64
+    x: i64
+    y: i64
+    w: u64
+    h: u64
+    stride: u64
+}
+
+fn Canvas.gpu_color_run(c: Canvas, line: u64, x: f64, baseline: f64, color: u32) needs { Graphics } {
+    let tile = c.color_tile(line, x, baseline, color) ?? { return }
+    defer Images.release(tile.ctx)
+    c.gpu_bitmap(tile.x, tile.y, tile.w, tile.h, Draw.data(tile.ctx), tile.stride, color)
+}
+
+// Color fonts, mixed emoji and oversized lines need CoreText's native
+// glyph colors. Cache the run as premultiplied BGRA. Only Metal composites
+// it over the scene. CoreText bounds are in points relative to the baseline
+// with y pointing upward. Allow two physical pixels for edge antialiasing.
+priv fn Canvas.color_tile(c: Canvas, line: u64, x: f64, baseline: f64, color: u32) -> Option<ColorTile> needs { Graphics } {
+    let box = Draw.ink_bounds(line, 0)
+    if box.w <= 0.0 || box.h <= 0.0 { return .None }
+    let s = c.scale
+    let base = (baseline * s).floor()
+    // An atlas entry can move by integer pixels, so crop only on replay.
+    let left = ((x + box.x) * s).floor() - 2.0
+    let top = (base - (box.y + box.h) * s).floor() - 2.0
+    let right = ((x + box.x + box.w) * s).ceil() + 2.0
+    let bottom = (base - box.y * s).ceil() + 2.0
+    // Cap each temporary surface at 64 MiB including row alignment.
+    if right <= left || bottom <= top || (right - left) * (bottom - top) > 16777216.0 { return .None }
+    let w = (right - left).to_u64()
+    let h = (bottom - top).to_u64()
+    let stride = ((w + 15) / 16) * 64
+    let layers = if color & 255 == 255 { 4u64 } else { 1u64 }
+    if stride * h * layers > 67108864 { return .None }
+    let space = Draw.space()
+    let ctx = Draw.bitmap(0, w, h * layers, 8, stride, space, 0x2002)
+    Images.release(space)
+    if ctx == 0 { return .None }
+    Draw.clear(ctx, Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: (h * layers).to_f64() })
+    Draw.allows_smooth(ctx, true)
+    Draw.smooth(ctx, c.smoothing)
+    Draw.allows_position(ctx, true)
+    Draw.position(ctx, true)
+    Draw.allows_quantize(ctx, false)
+    Draw.quantize(ctx, false)
+    Draw.fill_color(ctx, channel(color, 24), channel(color, 16), channel(color, 8), channel(color, 0))
+    Draw.translate(ctx, x * s - left, bottom - base + ((layers - 1) * h).to_f64())
+    Draw.scale(ctx, s, s)
+    Draw.text_pos(ctx, 0.0, 0.0)
+    Draw.draw_line(line, ctx)
+    // CoreText uses a single rounding step for opaque text. Preserve
+    // individual glyph masks so Metal can apply that step to the actual
+    // destination. Three rotating lanes identify which of two overlapping
+    // neighbors came first, including when the lane wraps from 2 to 0.
+    if layers == 4 {
+        let runs = Draw.runs(line)
+        let lane = 0u64
+        for r in 0..Draw.count(runs) {
+            let run = Draw.at(runs, r)
+            let font = Draw.lookup(Draw.attr(run), load(Draw.font_key()))
+            if font == 0 || Draw.traits(font) & 8192 != 0 { continue }
+            for i in 0..Draw.length(run) {
+                Draw.save(ctx)
+                Draw.translate(ctx, 0.0, -((lane + 1) * h).to_f64() / s)
+                Draw.text_pos(ctx, 0.0, 0.0)
+                Draw.draw_run(run, ctx, Range { start:i, count:1 })
+                Draw.restore(ctx)
+                lane = (lane + 1) % 3
+            }
+        }
+    }
+    Draw.flush(ctx)
+    .Some(ColorTile { ctx, x:left.to_i64(), y:top.to_i64(), w, h, stride })
+}
+
+test "color glyph atlas matches unclipped CoreText ink at fractional origins" {
+    provide { Graphics } {
+        for scale in [1.0f64, 2.0f64] {
+            let c = begin(0, 512, 192, 2048, scale)
+            defer c.end()
+            for size in [13.0f32, 49.0f32] {
+                c.clear()
+                let text = "Haven 🙂"
+                let x = -3.25f32
+                let color = if size == 13.0 { 0xececf1ffu32 } else { 0x9933cceeu32 }
+                c.text(text, x, 44.5, 244.0, size, 400, color)
+                let font = face(size, 400)
+                let line = shape(text, font)
+                defer Images.release(line)
+                let baseline = line_baseline(font, 44.5, size)
+                let tile = c.color_tile(line, x.to_f64(), baseline, color) ?? { assert false; return }
+                defer Images.release(tile.ctx)
+                assert tile.x < 0 && tile.w < 512 && tile.h < 192
+                let colored = 0u64
+                for row in 0..192 {
+                    let pixels = [0u32; 512]
+                    let y = row.to_i64() - tile.y
+                    if y >= 0 && y < tile.h.to_i64() {
+                        let ptr = Draw.data(tile.ctx) + y.to_u64() * tile.stride
+                        let _ = Draw.read_row(mut pixels, ptr, tile.w * 4)
+                    }
+                    let skip = (-tile.x).to_u64()
+                    for col in 0..512 {
+                        let sample = if col + skip < tile.w { pixels[col + skip] } else { 0u32 }
+                        assert sample == c.pixel(col.to_i64(), row.to_i64())
+                        if sample != 0 { colored += 1 }
+                    }
+                }
+                assert colored > 60
+            }
+        }
+    }
+}

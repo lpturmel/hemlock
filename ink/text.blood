@@ -62,16 +62,27 @@ fn shorten(label: str, font: u64, line: u64, width: f64, suffix: u64) -> u64 nee
 
 /// Measure a single line using the same font and shaping as text().
 pub fn Canvas.measure(c: Canvas, label: str, size: f32, weight: u32) -> f32 needs { Graphics } {
-    if label.len() == 0 || size <= 0.0 || c.ctx == 0 { return 0.0 }
+    if label.len() == 0 || size <= 0.0 { return 0.0 }
+    if c.gpu != 0 { return c.gpu_measure(label, size, weight) }
+    if c.ctx == 0 { return 0.0 }
     let line = shape(label, face(size, weight))
     let width = Draw.measure(line, 0, 0, 0)
     Images.release(line)
     width.to_f32()
 }
 
+// The default line box follows the golden ratio. Odd heights have
+// their visual center one half-point above the integral row center.
+priv fn line_baseline(font: u64, center_y: f32, size: f32) -> f64 needs { Graphics } {
+    let line_height = (size.to_f64() * 1.61803398875).round()
+    center_y.to_f64() - (line_height.to_u64() & 1).to_f64() * 0.5
+        + 0.5 * (Draw.ascent(font) - Draw.descent(font))
+}
+
 /// Single-line text, vertically centered. A zero weight selects Menlo.
 pub fn Canvas.text(c: Canvas, label: str, x: f32, center_y: f32, max_width: f32, size: f32, weight: u32, color: u32) needs { Graphics } {
     if label.len() == 0 || size <= 0.0 || max_width <= 0.0 || color & 255 == 0 { return }
+    if c.gpu != 0 && c.gpu_reuse_text(label, x, center_y, max_width, size, weight, color) { return }
     let font = face(size, weight)
     let line = shape(label, font)
     let width = Draw.measure(line, 0, 0, 0)
@@ -83,12 +94,13 @@ pub fn Canvas.text(c: Canvas, label: str, x: f32, center_y: f32, max_width: f32,
         if trimmed == 0 { return }
         line = trimmed
     }
-    // The default line box follows the golden ratio. Odd heights have
-    // their visual center one half-point above the integral row center.
-    let line_height = (size.to_f64() * 1.61803398875).round()
-    let baseline = center_y.to_f64() - (line_height.to_u64() & 1).to_f64() * 0.5
-        + 0.5 * (Draw.ascent(font) - Draw.descent(font))
+    let baseline = line_baseline(font, center_y, size)
     if c.draw_glyphs(line, x.to_f64(), baseline, size.to_f64(), color) {
+        Images.release(line)
+        return
+    }
+    if c.gpu != 0 {
+        c.gpu_color_run(line, x.to_f64(), baseline, color)
         Images.release(line)
         return
     }

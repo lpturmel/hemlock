@@ -1,0 +1,225 @@
+namespace hemlock.ink
+
+/// Metal source consumed by native.open_gpu and native.gpu_target. The
+/// host compiles with precise math. Keep byte rounding at each layer to
+/// match an 8-bit backing store, including translucent window content.
+pub fn shader() -> str {
+    r#"#include <metal_stdlib>
+using namespace metal;
+
+inline uint4 rgba(uint p) {
+    return (uint4(p) >> uint4(24,16,8,0)) & 255u;
+}
+inline uint4 unpack(uint p) {
+    return (uint4(p) >> uint4(0,8,16,24)) & 255u;
+}
+inline uint4 blend(uint4 dst, uint4 src, uint a) {
+    if (!a) return dst;
+    return uint4((dst.rgb*(255-a) + src.rgb*a + 127)/255, min(255u,dst.a+a));
+}
+inline uint4 shade(uint4 dst, uint4 src, float a) {
+    if (a <= 0) return dst;
+    if (a >= 1) return uint4(src.rgb,255);
+    float3 rgb = float3(dst.rgb)*(1.0f-a) + float3(src.rgb)*a;
+    return uint4(uint3(rint(rgb)),min(255u,dst.a+uint(rint(a*255))));
+}
+inline uint4 over(uint4 dst, uint4 premul) {
+    return min(255u,premul + (dst*(255-premul.a)+127)/255);
+}
+inline uint4 cover(uint4 dst, uint4 ink, float opacity, uint coverage) {
+    return ink.a == 255 ? blend(dst,ink,coverage) : shade(dst,ink,opacity*float(coverage)/255.0f);
+}
+
+// Rounded corners and a one-point inner stroke. The rest of the panel
+// takes an integer shortcut for the completely opaque interior.
+inline uint4 panel(uint4 dst, device const uint* p, uint2 q, uint2 size) {
+    float r = as_type<float>(p[3]);
+    uint t = p[4];
+    uint2 nearEdge = min(q, size - 1 - q);
+    uint shortSide = min(size.x,size.y);
+    uint corner = min(max(t,uint(ceil(r))),shortSide/2);
+    float coverage = 1;
+    float stroke = min(nearEdge.x,nearEdge.y)<t ? 1.0f : 0.0f;
+    if (all(nearEdge < corner)) {
+        float2 v = float2(nearEdge)+0.5f;
+        float2 d = r-v;
+        float depth = all(d>0) ? r-sqrt(d.x*d.x+d.y*d.y) : min(v.x,v.y);
+        coverage = saturate(depth+0.5f);
+        stroke = coverage*saturate(float(t)+0.5f-depth);
+    }
+    uint4 value = shade(dst,rgba(p[1]),as_type<float>(p[5])*coverage);
+    if (stroke>0) value = shade(value,rgba(p[2]),as_type<float>(p[6])*stroke);
+    return value;
+}
+
+inline float rounded_coverage(float2 at, float2 size, float radius) {
+    if (any(size <= 0)) return 0;
+    float r = clamp(radius,0.0f,min(size.x,size.y)*0.5f);
+    float2 edge = min(at,size-at);
+    float2 d = r-edge;
+    if (all(d>0)) return saturate(r+0.5f-sqrt(d.x*d.x+d.y*d.y));
+    return saturate(edge.x+0.5f)*saturate(edge.y+0.5f);
+}
+
+inline uint4 rectangle(uint4 dst, device const uint* p, uint2 pos) {
+    float2 origin = float2(as_type<float>(p[4]),as_type<float>(p[5]));
+    float2 size = float2(as_type<float>(p[6]),as_type<float>(p[7]));
+    float2 at = float2(pos)+0.5f-origin;
+    float r = as_type<float>(p[2]);
+    float t = as_type<float>(p[3]);
+    float coverage = rounded_coverage(at,size,r);
+    if (t > 0) coverage -= rounded_coverage(at-t,size-2*t,r-t);
+    uint4 color = rgba(p[1]);
+    uint alpha = uint(rint(float(color.a)*saturate(coverage)));
+    return over(dst,uint4((color.rgb*alpha+127)/255,alpha));
+}
+
+// Keep the full four-sample numerator until the last rounding. On a tie
+// the small correction from converting an HSLA palette can change which
+// side of a byte boundary the exact color occupies.
+inline uint4 packed_mask(uint4 dst,device const uint* p,uint coverage) {
+    if (!coverage) return dst;
+    uint4 color = rgba(p[2]);
+    uint base = p[5] ? 100u : 255u;
+    uint alpha = p[5] ? uint(rint(as_type<float>(p[3])*100)) : color.a;
+    uint denom = base*1020;
+    uint weight = alpha*coverage;
+    uint3 num = dst.rgb*(denom-weight)+color.rgb*weight;
+    uint3 quotient = num/denom;
+    uint3 twice = 2*(num-quotient*denom);
+    float tweak = as_type<float>(p[4]);
+    // Positive HSLA residuals are clamped on already saturated channels.
+    uint3 ties = quotient & 1u;
+    if (tweak < 0) ties = uint3(0);
+    if (tweak > 0) ties = select(uint3(1), ties, color.rgb == 255u);
+    uint3 rgb = quotient + select(select(uint3(0),uint3(1),twice>denom),ties,twice==denom);
+    // The reference stores alpha as float, then multiplies by 255 in
+    // double precision. Only exact half-byte boundaries can be affected.
+    // For a tie, alpha is n/510. Normalize n to bit 31 and inspect the
+    // remainder of its 24-bit significand divided by 255. A remainder
+    // above half means float rounded up. Exactly 0.5 rounds to byte 128.
+    uint roundA = weight / (4*base);
+    uint rem = weight - roundA*(4*base);
+    if (rem == 2*base) {
+        uint n = 2*roundA + 1;
+        roundA += uint(n == 255 || ((n << clz(n)) % 255u) > 127u);
+    } else if (rem > 2*base) {
+        roundA++;
+    }
+    return uint4(rgb,min(dst.a+roundA,255u));
+}
+
+inline uint intensity(uint p) {
+    return max(p&255u,max((p>>8)&255u,(p>>16)&255u));
+}
+
+inline uint4 glyph(uint4 dst, device const uint* words, device const uint* p,
+                   uint index, uint area, uint column) {
+    device const uint* pixels = words+p[1];
+    uint a = intensity(pixels[index]);
+    uint b = p[3]==2 ? intensity(pixels[area+index]) : 0;
+    if (!(a|b)) return dst;
+    uint4 ink = rgba(p[2]);
+    float opacity = as_type<float>(p[4]);
+    if (a && b) {
+        uint flags = pixels[area*2+column/4];
+        if (((flags >> ((column%4)*8)) & 255) != 0) {
+            uint hold = a; a = b; b = hold;
+        }
+    }
+    if (a) dst = cover(dst,ink,opacity,a);
+    if (b) dst = cover(dst,ink,opacity,b);
+    return dst;
+}
+
+inline uint4 straight(uint4 pixel) {
+    if (pixel.a>0 && pixel.a<255) pixel.rgb = min(255u,(pixel.rgb*255+pixel.a/2)/pixel.a);
+    return pixel;
+}
+
+// Linear sampling in straight RGBA, with eight fractional coordinate
+// bits and four fractional color bits. Pixels beyond the source are zero.
+inline uint4 image_pixel(uint4 dst,device const uint* words,device const uint* p,uint2 q,uint2 size) {
+    uint2 source = uint2(p[2],p[3]);
+    uint2 uv = max(uint2(128),((q*2+1)*source*128+size/2)/size)-128;
+    uint2 a = uv>>8;
+    uint2 f = uv&255u;
+    device const uint* row = words+p[1]+a.y*source.x+a.x;
+    bool moreX = a.x+1 < source.x;
+    bool moreY = a.y+1 < source.y;
+    uint aa = row[0];
+    uint ab = moreX ? row[1] : 0;
+    uint ba = moreY ? row[source.x] : 0;
+    uint bb = moreX && moreY ? row[source.x+1] : 0;
+    float r = as_type<float>(p[4]);
+    float edge = rounded_coverage(float2(q)+0.5f,float2(size),r);
+    uint4 u = straight(unpack(aa));
+    if (aa==ab && aa==ba && aa==bb && edge>=1) return blend(dst,u,u.a);
+    uint4 v = straight(unpack(ab)), s = straight(unpack(ba)), t = straight(unpack(bb));
+    uint4 mixA = u*(256-f.x)+v*f.x, mixB = s*(256-f.x)+t*f.x;
+    uint4 channels = mixA*(256-f.y)+mixB*f.y;
+    if (edge<=0 || channels.a==0) return dst;
+    uint4 sub = (channels+2048)>>12;
+    if (edge>=1 && channels.a==16711680u) {
+        // This table matches the original float-to-double conversion at
+        // exact half steps without requiring double precision on the GPU.
+        return uint4(words[1024+sub.r],words[1024+sub.g],words[1024+sub.b],255);
+    }
+    float opacity = edge*(float(sub.a)/4080.0f);
+    float3 rgb = float3(dst.rgb)*(1-opacity)+float3(sub.rgb)*(opacity/16.0f);
+    return uint4(uint3(rint(rgb)),min(255u,dst.a+uint(rint(opacity*255))));
+}
+
+kernel void hemlock_frame(device const uint* words [[buffer(0)]],
+                          texture2d<float,access::write> surface [[texture(0)]],
+                          uint2 pos [[thread_position_in_grid]]) {
+    if (pos.x>=surface.get_width() || pos.y>=surface.get_height()) return;
+    uint link = words[words[0]+(pos.y/32)*words[1]+pos.x/32];
+    uint4 dst = 0;
+    while (link) {
+        device const uint* cmd = words+words[link];
+        link = words[link+1];
+        if (pos.x<cmd[0] || pos.y<cmd[1] || pos.x>=cmd[2] || pos.y>=cmd[3]) continue;
+        uint2 q = pos+1048576-uint2(cmd[4],cmd[5]);
+        uint2 size = uint2(cmd[6],cmd[7]);
+        device const uint* p = cmd+8;
+        uint index = q.y*size.x+q.x;
+        switch (p[0]) {
+            case 0: dst = 0; break;
+            case 1: dst = panel(dst,p,q,size); break;
+            case 2: dst = rectangle(dst,p,pos); break;
+            case 3: dst = cover(dst,rgba(p[2]),as_type<float>(p[3]),words[p[1]+index]); break;
+            case 4: dst = packed_mask(dst,p,words[p[1]+index]); break;
+            case 5: dst = glyph(dst,words,p,index,size.x*size.y,q.x); break;
+            case 6: dst = image_pixel(dst,words,p,q,size); break;
+            case 8: {
+                uint2 tile = uint2(p[3],p[4]);
+                uint2 edge = min(uint2(p[5]),tile/2);
+                uint2 uv = select(min(q,edge),tile-(size-q),size-q<=edge);
+                uint a = words[p[1]+uv.y*tile.x+uv.x] >> 24;
+                uint4 src = rgba(p[2]);
+                uint alpha = (src.a*a+127)/255;
+                if (src.a==255) dst = (src*alpha+dst*(255-alpha))/255u;
+                else dst = over(dst,uint4((src.rgb*alpha+127)/255,alpha));
+                break;
+            }
+            case 7: {
+                device const uint* pixels = words+p[1]+index;
+                uint4 fg = rgba(p[2]);
+                uint area = size.x*size.y;
+                uint3 lanes = fg.a==255 ? uint3(pixels[area],pixels[area*2],pixels[area*3])>>24 : uint3(0);
+                if (any(lanes!=0)) {
+                    // Neighboring glyphs use consecutive lanes modulo three.
+                    if (lanes.b && lanes.r && !lanes.g) lanes = lanes.brg;
+                    for (uint j=0;j<3;j++) {
+                        uint alpha = lanes[j];
+                        if (alpha) dst = (fg*alpha+dst*(255u-alpha)+1u)/255u;
+                    }
+                } else dst = over(dst,unpack(pixels[0]).bgra);
+                break;
+            }
+        }
+    }
+    surface.write(float4(dst)/255.0f,pos);
+}"#
+}

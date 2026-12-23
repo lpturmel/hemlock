@@ -87,6 +87,12 @@ fn Canvas.draw_glyphs(c: Canvas, line: u64, x: f64, baseline: f64, size: f64, co
         r += 1
     }
     Draw.restore(ctx)
+    if c.gpu != 0 {
+        // The Metal pass samples both tracks, preserving the order in
+        // which adjacent glyphs overlap without reading the destination.
+        c.gpu_glyph(x0.to_i64(), y0.to_i64(), cols, rows, tracks, color, order)
+        return true
+    }
     let clip = c.clip_pixels()
     let l = std.num.max(clip.left, x0.to_i64())
     let t = std.num.max(clip.top, y0.to_i64())

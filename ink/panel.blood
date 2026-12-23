@@ -124,6 +124,10 @@ pub fn Canvas.panel(c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, bg: 
     let stroke = paint_of(border, c.percent_alpha)
     let thickness = if (border & 255) == 0 { 0i64 } else { c.scale.round().to_i64() }
     let r = std.num.min(std.num.max(radius * c.scale.to_f32(), 0.0f32), short.to_f32() * 0.5)
+    if c.gpu != 0 {
+        c.record(left, top, width, height, [1u32, bg, border, r.to_bits(), thickness.to_u32(), fill.opacity.to_bits(), stroke.opacity.to_bits(), 0])
+        return
+    }
     let n = std.num.min(std.num.max(thickness, r.ceil().to_i64()), short / 2)
     let p = Panel { fill, stroke, radius:r, thickness:thickness.to_f32() }
     if fill.opacity > 0.0 && short > thickness * 2 {

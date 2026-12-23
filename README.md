@@ -4,9 +4,9 @@ Hemlock is a native UI library for Blood. Its core works on borrowed slices, acc
 
 ## Native macOS
 
-[Hemlock Native](native/README.md) owns the AppKit event pump, menus, window lifetime, drag and drop, clipboard and Metal presentation. Hemlock Ink uses CoreText and CoreGraphics directly from Blood. It draws into a premultiplied BGRA surface owned by the host. A shared Metal buffer carries pixels to the drawable with a blit. CPU work includes layout, glyph masks and compositing. This backend does not use an external widget toolkit.
+[Hemlock Native](native/README.md) owns AppKit windows, menus, input, clipboard, drag and drop, and Metal command submission. [Hemlock Ink](ink/README.md) records panels, masks, images and text from Blood. A Metal compute kernel composites each pixel directly into the window texture. It uses a reusable atlas and a separate list of visible commands for each 32 × 32 tile.
 
-Use `hemlock.Elements` to route events from `hemlock.native.poll`. Create a canvas with `hemlock.ink.begin` after a window resize or application invalidation. Paint in logical points, call `canvas.end()`, then present. The window owns its backing memory. Close the canvas before resizing or closing the window. The [native guide](native/README.md) includes a 60-frame example.
+Start with `hemlock.native.open_gpu(app, options, hemlock.ink.shader())`. Use `hemlock.Elements` to route events, refresh the window before recording, and call `hemlock.native.present_gpu` after finishing a valid frame. The [native guide](native/README.md) includes a complete example. The CPU bitmap API remains available for offscreen rendering and comparison.
 
 The image cache accepts file and type icons as well as bounded thumbnails. Run `Cache.serve` on a worker, poll for completed images on the UI thread and call `stop` before joining. Release the cache after all workers return.
 

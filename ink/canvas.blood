@@ -128,6 +128,12 @@ extern service Draw {
     fn fg_key() -> std.ffi.Ptr<u64>
     fn attributed(allocator: u64, value: u64, attrs: u64) -> u64 = "CFAttributedStringCreate"
     fn line(attr: u64) -> u64 = "CTLineCreateWithAttributedString"
+    fn draw_run(run: u64, ctx: u64, move range: Range) = "CTRunDraw"
+    fn ink_bounds(line: u64, context: u64) -> Rect = "CTLineGetImageBounds"
+    fn transfer(dst: u64, src: u64, count: u64) -> u64 = "memcpy"
+    fn different(dst: u64, src: u64, count: u64) -> i32 = "memcmp"
+    fn erase(dst: u64, byte: i32, count: u64) -> u64 = "memset"
+    fn write_bytes(dst: u64, @ptr b: [u8], count: u64) -> u64 = "memcpy"
     fn draw_line(line: u64, ctx: u64) = "CTLineDraw"
     fn measure(line: u64, ascent: u64, descent: u64, leading: u64) -> f64 = "CTLineGetTypographicBounds"
     fn font_glyphs(font: u64, @ptr units: [u16], @ptr mut ids: [u16], count: u64) -> bool = "CTFontGetGlyphsForCharacters"
@@ -157,6 +163,7 @@ fn string(s: str) -> u64 needs { Images } {
 /// Top-left coordinates are in points. All colors are RRGGBBAA.
 @derive(Copy)
 pub struct Canvas {
+    priv gpu: u64 = 0
     priv ctx: u64
     priv scale: f64
     priv data: u64
@@ -203,20 +210,24 @@ pub fn Canvas.device_scale(c: Canvas) -> f64 { c.scale }
 
 pub fn Canvas.end(c: Canvas) needs { Graphics } {
     Images.release(c.scratch)
+    if c.gpu != 0 { c.finish_gpu(); return }
     Draw.flush(c.ctx)
     Images.release(c.ctx)
 }
 
 pub fn Canvas.clear(c: Canvas) needs { Graphics } {
+    if c.gpu != 0 { c.clear_gpu(); return }
     Draw.clear(c.ctx, Rect { x: 0.0, y: 0.0, w: c.width, h: c.height })
 }
 
 pub fn Canvas.clip(c: Canvas, x: f32, y: f32, w: f32, h: f32) needs { Graphics } {
+    if c.gpu != 0 { c.clip_gpu(x, y, w, h); return }
     Draw.save(c.ctx)
     Draw.clip(c.ctx, rect(x, y, if w < 0.0 { 0.0 } else { w }, if h < 0.0 { 0.0 } else { h }))
 }
 
 pub fn Canvas.restore(c: Canvas) needs { Graphics } {
+    if c.gpu != 0 { c.restore_gpu(); return }
     Draw.restore(c.ctx)
 }
 
@@ -246,6 +257,7 @@ fn Canvas.rounded(c: Canvas, bounds: Rect, radius: f64) needs { Graphics } {
 
 pub fn Canvas.fill(c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) needs { Graphics } {
     if w <= 0.0 || h <= 0.0 || color & 255 == 0 { return }
+    if c.gpu != 0 { c.gpu_rect(x, y, w, h, radius, 0.0, color); return }
     c.color(color, false)
     if radius <= 0.0 {
         Draw.fill(c.ctx, rect(x, y, w, h))
@@ -257,6 +269,7 @@ pub fn Canvas.fill(c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, color
 
 pub fn Canvas.border(c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, thickness: f32, color: u32) needs { Graphics } {
     if w <= thickness || h <= thickness || thickness <= 0.0 { return }
+    if c.gpu != 0 { c.gpu_rect(x, y, w, h, radius, thickness, color); return }
     c.color(color, true)
     Draw.line_width(c.ctx, thickness.to_f64())
     let d = thickness * 0.5

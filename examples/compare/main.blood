@@ -1,0 +1,83 @@
+namespace ink_compare
+
+// Hardware differential check for each primitive, including pixels under
+// transparency. Never relies on a screenshot, wallpaper or window server.
+fn scene(c:hemlock.ink.Canvas, image:hemlock.ink.Image, step:u64) needs { hemlock.ink.Graphics } {
+    c.clear()
+    c.fill(0.0,0.0,110.0,198.0,0.0,0x13131659)
+    c.panel(110.0,5.0,233.0,186.0,9.0,0x1c1c1fff,0xffffff12)
+    c.panel(4.0,13.0,93.0,28.0,6.0,0xffffff17,0xffffff14)
+    c.panel(12.0,63.0,9.0,9.0,4.5,0xff3423ff,0)
+    c.panel(11.0,91.0,19.0,17.0,8.5,0xffffff0d,0xffffffb8)
+    c.mask("!_y",23.0,15.0,2,0xffffffb8)
+    c.mask("8020ff00",24.0,27.0,2,0x1234ffff)
+    c.clip(13.0,20.0,330.0,179.0)
+    c.text("Documents",17.0,28.0,95.0,13.0,400,0xececf1ff)
+    c.text("Recently opened",119.0,32.0,98.0,13.0,600,0xffffff9e)
+    c.text("Select an item to preview",132.0,65.0+step.to_f32(),211.0,13.0,400,0x6b6b75ff)
+    c.text("abc 🙂",125.0,117.0,174.0,16.0,400,0xececf1ff)
+    c.fill(110.0,80.0,232.0,1.0,0.0,0xffffff12)
+    c.paint_rounded(image,44.0,51.0,47.0,47.0,5.0)
+    c.fill(196.0,135.0,125.0,45.0,6.0,0x18181bff)
+    c.fill(42.0,135.0,10.0,10.0,5.0,0xff4800ff)
+    c.border(56.0,154.0,18.0,18.0,9.0,1.0,0xececf1ff)
+    c.paint(image,129.0,144.0,16.0,16.0)
+    c.clip(160.0,154.0,27.0,21.0)
+    c.panel(156.0,152.0,28.0,24.0,4.0,0x123456ff,0x204020aa)
+    c.restore()
+    c.restore()
+}
+
+fn compare(scale:u64) -> u64 needs { hemlock.ink.Graphics, hemlock.native.Mac, std.sys.Stdio } {
+    let pool = hemlock.native.Mac.push()
+    defer hemlock.native.Mac.pop(pool)
+    let w = 351u64*scale
+    let h = 201u64*scale
+    let stride = ((w+63)/64)*256
+    let sw = hemlock.ink.begin(0,w,h,stride,scale.to_f64())
+    defer sw.end()
+    sw.percent_alpha = true
+    let read = hemlock.ink.begin(0,w,h,stride,scale.to_f64())
+    defer read.end()
+    let icon = hemlock.ink.type_icon("public.folder",16.0)
+    defer icon.release()
+    let win = hemlock.native.gpu_target(w,h,hemlock.ink.shader())
+    defer hemlock.native.close(mut win)
+    assert win.gpu_ready()
+    assert win.reserve_gpu(4194304)
+    hemlock.ink.reset_gpu(win.gpu_buffer(),win.gpu_capacity())
+    let total = 0u64
+    for step in 0..3 {
+        let gpu = hemlock.ink.begin_gpu(win.gpu_buffer(),win.gpu_capacity(),w,h,scale.to_f64())
+        gpu.percent_alpha = true
+        scene(sw,icon,step)
+        scene(gpu,icon,step)
+        gpu.end()
+        assert gpu.gpu_ok()
+        assert hemlock.native.draw_gpu(mut win)
+        assert hemlock.native.read_gpu(win,read.bitmap_data(),stride)
+        let a = [0u32;702]
+        let b = [0u32;702]
+        let n = 0u64
+        for y in 0..h {
+            sw.read_pixels(0,y,mut a[0..w])
+            read.read_pixels(0,y,mut b[0..w])
+            for x in 0..w {
+                if a[x]!=b[x] {
+                    if n<8 && step==0 { std.sys.Stdio.eprintln("  ($x,$y) ${a[x]} -> ${b[x]}") }
+                    n += 1
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("scale $scale frame $step changed $n of ${w*h} pixels")
+        total += n
+    }
+    total
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, hemlock.native.Mac, hemlock.ink.Graphics } {
+        let changed = compare(1)+compare(2)
+        if changed == 0 { 0u8 } else { 1u8 }
+    }
+}
