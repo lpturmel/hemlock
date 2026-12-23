@@ -1,0 +1,50 @@
+namespace hemlock.native
+
+test "preparation is optional and can be discarded or rejected after shutdown" {
+    provide { Mac, Compiler, std.tasks.PoolTasks } {
+        scope {
+            let worker = fork { prepare_gpu("") }
+            let prepared = std.tasks.Task.join_ok(move worker)
+            assert !install_gpu(App {}, move prepared)
+        }
+        discard_gpu(prepare_gpu(""))
+    }
+}
+
+test "only the matching device and source can reuse an asynchronously prepared pipeline" {
+    provide { Mac, Compiler, std.tasks.PoolTasks, std.sys.Host } {
+        let pool = Mac.push()
+        defer Mac.pop(pool)
+        let device = Mac.device()
+        if device == 0 {
+            assert (std.sys.Env.var("HEMLOCK_REQUIRE_METAL") ?? "") != "1"
+            return
+        }
+        defer send(device, c"release")
+        // A plain Foundation object exercises the per-app cache without a
+        // window, application delegate or process-global cache.
+        let owner = get(Mac.cls(c"NSObject"), c"new")
+        defer send(owner, c"release")
+        let app = App { device, delegate_id:owner }
+        scope {
+            let worker = fork { prepare_gpu(test_kernel()) }
+            let prepared = std.tasks.Task.join_ok(move worker)
+            assert install_gpu(app, move prepared)
+        }
+        let key = Mac.sel(c"hemlockComputePipeline")
+        let cached = Mac.association(owner, key)
+        assert cached != 0
+        let same = app_pipeline(app, test_kernel())
+        assert same == cached
+        send(same, c"release")
+        let foreign = App { device:owner, delegate_id:owner }
+        assert !install_gpu(foreign, prepare_gpu(test_kernel()))
+        assert !install_gpu(app, prepare_gpu("// No entry point"))
+        assert Mac.association(owner, key) == cached
+        let updated = "${test_kernel()}\n"
+        let next = app_pipeline(app, updated)
+        assert next != 0
+        assert string_value(Mac.association(owner, Mac.sel(c"hemlockKernelSource"))) == updated
+        send(next, c"release")
+    }
+}

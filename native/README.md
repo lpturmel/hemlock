@@ -12,6 +12,24 @@ Call `refresh` before recording. It waits for any previous command buffer that s
 
 The initial mapping holds 2 MiB. Call `win.reserve_gpu(bytes)` to grow it before recording. The call retains the old contents and may change the address. Initialize the Ink atlas with `reset_gpu` after allocating or replacing a mapping. Check `c.gpu_ok()` after `c.end()`. On overflow, reset the atlas or grow the buffer and record the entire frame again before submitting it. A failed reservation leaves the old mapping intact.
 
+## Compile during startup
+
+An application with other startup work can overlap Metal compilation with AppKit initialization. Include `hemlock.native.Compiler`, `hemlock.native.Mac` and `std.tasks.PoolTasks` in the root provider. Only the compiler service is shared with the worker. It creates its own autorelease pool and never accesses the app or a window.
+
+```blood
+scope {
+    let compile = fork { hemlock.native.prepare_gpu(hemlock.ink.shader()) }
+    let app = hemlock.native.start(false)
+    // Install menus or set up other main-thread state here.
+    let prepared = std.tasks.Task.join_ok(move compile)
+    let _ = hemlock.native.install_gpu(app, move prepared)
+    // Use open_gpu and run the event loop as usual.
+    hemlock.native.stop(mut app)
+}
+```
+
+Consume the result once. If startup is abandoned, call `hemlock.native.discard_gpu(move prepared)`. Installation on the main thread accepts a pipeline only when it belongs to the app's exact Metal device. Empty input, a missing device, compilation failure and device changes all leave the cache untouched. `open_gpu` checks the complete source string and compiles on demand if it cannot reuse the cached pipeline. Install the result before opening the first window to avoid duplicate work.
+
 ## Smoke test
 
 Use this as `main.blood` in a workspace member named `smoke`. Build with `blood build smoke.main --release -o ./smoke`. Run `/usr/bin/time -l ./smoke` to measure a cold launch and 60 presentations, including time spent waiting for the compositor. Use the offscreen path below for GPU execution time.
