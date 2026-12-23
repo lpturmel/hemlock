@@ -109,21 +109,16 @@ inline uint4 packed_mask(uint4 dst,device const uint* p,uint coverage) {
     return uint4(rgb,min(dst.a+roundA,255u));
 }
 
-inline uint intensity(uint p) {
-    return max(p&255u,max((p>>8)&255u,(p>>16)&255u));
-}
-
 inline uint4 glyph(uint4 dst, device const uint* words, device const uint* p,
                    uint index, uint area, uint column) {
-    device const uint* pixels = words+p[1];
-    uint a = intensity(pixels[index]);
-    uint b = p[3]==2 ? intensity(pixels[area+index]) : 0;
+    device const uchar* pixels = (device const uchar*)(words+p[1]);
+    uint a = pixels[index];
+    uint b = p[3]==2 ? pixels[area+index] : 0;
     if (!(a|b)) return dst;
     uint4 ink = rgba(p[2]);
     float opacity = as_type<float>(p[4]);
     if (a && b) {
-        uint flags = pixels[area*2+column/4];
-        if (((flags >> ((column%4)*8)) & 255) != 0) {
+        if (pixels[area*2+column] != 0) {
             uint hold = a; a = b; b = hold;
         }
     }
@@ -141,8 +136,11 @@ inline uint4 straight(uint4 pixel) {
 // bits and four fractional color bits. Pixels beyond the source are zero.
 inline uint4 image_pixel(uint4 dst,device const uint* words,device const uint* p,uint2 q,uint2 size) {
     uint2 source = uint2(p[2],p[3]);
-    uint2 uv = max(uint2(128),((q*2+1)*source*128+size/2)/size)-128;
-    uint2 a = uv>>8;
+    // Gathered icons keep the exact four source texels for each output
+    // pixel. Derive the filter fractions from the original dimensions.
+    uint2 extent = p[5] ? uint2(p[5]) : source;
+    uint2 uv = max(uint2(128),((q*2+1)*extent*128+size/2)/size)-128;
+    uint2 a = p[5] ? q*2 : uv>>8;
     uint2 f = uv&255u;
     device const uint* row = words+p[1]+a.y*source.x+a.x;
     bool moreX = a.x+1 < source.x;
@@ -188,8 +186,8 @@ kernel void hemlock_frame(device const uint* words [[buffer(0)]],
             case 0: dst = 0; break;
             case 1: dst = panel(dst,p,q,size); break;
             case 2: dst = rectangle(dst,p,pos); break;
-            case 3: dst = cover(dst,rgba(p[2]),as_type<float>(p[3]),words[p[1]+index]); break;
-            case 4: dst = packed_mask(dst,p,words[p[1]+index]); break;
+            case 3: dst = cover(dst,rgba(p[2]),as_type<float>(p[3]),((device const ushort*)(words+p[1]))[index]); break;
+            case 4: dst = packed_mask(dst,p,((device const ushort*)(words+p[1]))[index]); break;
             case 5: dst = glyph(dst,words,p,index,size.x*size.y,q.x); break;
             case 6: dst = image_pixel(dst,words,p,q,size); break;
             case 8: {

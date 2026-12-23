@@ -8,6 +8,9 @@ pub struct Image {
     priv stride: u64 = 0
     priv width: u64 = 0
     priv height: u64 = 0
+    // A minified cache entry stores just the sampled pairs of rows and
+    // columns. Keep the original side for the exact fractional weights.
+    priv original: u64 = 0
 }
 
 fn icon_storage(cg: u64) -> Image needs { Images } {
@@ -44,7 +47,7 @@ fn icon_storage(cg: u64) -> Image needs { Images } {
 
 fn Image.retain(img: Image) -> Image needs { Images } {
     if img.handle == 0 { return Image {} }
-    Image { handle: Images.retain(img.handle), pixels: img.pixels, stride: img.stride, width: img.width, height: img.height }
+    Image { handle: Images.retain(img.handle), pixels: img.pixels, stride: img.stride, width: img.width, height: img.height, original: img.original }
 }
 
 fn image_from_handle(cg: u64) -> Image needs { Images } {
@@ -118,11 +121,20 @@ pub fn Canvas.paint(c: Canvas, image: Image, x: f32, y: f32, w: f32, h: f32) nee
 
 pub fn Canvas.paint_rounded(c: Canvas, image: Image, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Graphics } {
     if !image.valid() || w <= 0.0 || h <= 0.0 || image.width == 0 || image.height == 0 { return }
-    let sx = w.to_f64() / image.width.to_f64()
-    let sy = h.to_f64() / image.height.to_f64()
+    // Gathered data is private to the cache. Only its exact target size
+    // can index the pairs. Keep the original aspect ratio calculation.
+    let source_width = if image.original == 0 { image.width } else { image.original }
+    let source_height = if image.original == 0 { image.height } else { image.original }
+    let sx = w.to_f64() / source_width.to_f64()
+    let sy = h.to_f64() / source_height.to_f64()
     let s = if sx < sy { sx } else { sy }
-    let width = s * image.width.to_f64()
-    let height = s * image.height.to_f64()
+    // A square target already fits a square source. A divide and multiply
+    // can turn a half-pixel into a number just below the rounding boundary.
+    let square = source_width == source_height && w == h
+    let width = if square { w.to_f64() } else { s * source_width.to_f64() }
+    let height = if square { h.to_f64() } else { s * source_height.to_f64() }
+    if image.original != 0 && ((width * c.scale).round().to_u64()*2 != image.width ||
+        (height * c.scale).round().to_u64()*2 != image.height) { return }
     let left = x.to_f64() + (w.to_f64() - width) / 2.0
     let bottom = y.to_f64() + (h.to_f64() + height) / 2.0
     if c.gpu != 0 { c.gpu_image(image, left, bottom - height, width, height, radius); return }

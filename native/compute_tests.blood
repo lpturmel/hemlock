@@ -29,6 +29,7 @@ test "Metal executes edge tiles, preserves command words on growth and reads pad
         assert target.gpu_ready() && target.gpu_buffer() != 0
         assert target.pixels == 0 && target.stride == 0
         let initial = target.gpu_capacity()
+        assert initial == 1048576
         let _ = Mac.write_words(target.gpu_buffer(), [0x56u32], 4)
         assert target.reserve_gpu(initial + 4)
         let address = target.gpu_buffer()
@@ -54,6 +55,20 @@ test "Metal executes edge tiles, preserves command words on growth and reads pad
         let _ = Mac.read_words(mut words, out, 456 * 4)
         assert words[0] == 0xff0000ab
         assert words[18 * 24 + 16] == 0xff1012ab
+        // A fresh atlas immediately overwrites the old contents. Exercise
+        // its separate growth path, including allocation failure and reuse.
+        let capacity = target.gpu_capacity()
+        assert !target.replace_gpu(0xffffffffffffffff)
+        assert target.gpu_buffer() == address && target.gpu_capacity() == capacity
+        assert target.replace_gpu(capacity) && target.gpu_buffer() == address
+        assert target.replace_gpu(capacity + 4)
+        let fresh = target.gpu_buffer()
+        assert fresh != 0 && fresh != address && target.gpu_capacity() > capacity
+        let _ = Mac.write_words(fresh, [0x33u32], 4)
+        assert draw_gpu(mut target)
+        assert read_gpu(target, fresh + 1024, 96)
+        let _ = Mac.read_words(mut words, fresh + 1024, 456 * 4)
+        assert words[0] == 0xff000033 && words[18 * 24 + 16] == 0xff101233
         close(mut target)
         assert !target.gpu_ready() && target.gpu_buffer() == 0
         assert !draw_gpu(mut target) && !read_gpu(target, out, 96)
@@ -68,6 +83,7 @@ test "reject malformed Metal targets without constructing a window" {
         assert !gpu_target(20000, 1, test_kernel()).gpu_ready()
         let empty = Window.empty()
         assert !empty.reserve_gpu(1)
+        assert !empty.replace_gpu(1)
         assert !present_gpu(mut empty)
     }
 }

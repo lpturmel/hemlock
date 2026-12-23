@@ -15,8 +15,9 @@ pub fn menu(app: App, title: str) -> u64 needs { Mac } {
         set(app.id, c"setMainMenu:", bar)
         send(bar, c"release")
     }
-    let parent = Mac.three(bar, Mac.sel(c"addItemWithTitle:action:keyEquivalent:"), ns_text(title), 0, ns(c""))
-    let submenu = Mac.one(alloc(c"NSMenu"), Mac.sel(c"initWithTitle:"), ns_text(title))
+    let label = ns_text(title)
+    let parent = Mac.three(bar, Mac.sel(c"addItemWithTitle:action:keyEquivalent:"), label, 0, ns(c""))
+    let submenu = Mac.one(alloc(c"NSMenu"), Mac.sel(c"initWithTitle:"), label)
     set(parent, c"setSubmenu:", submenu)
     set_flag(submenu, c"setAutoenablesItems:", false)
     send(submenu, c"release")
@@ -56,7 +57,7 @@ priv fn menu_event(tag: u64, window: u64) -> Event {
 }
 
 priv fn read_menu(app: App) -> Event needs { Mac } {
-    let queue = pending(app.id, c"hemlockCommands")
+    let queue = Mac.association(app.id, Mac.sel(c"hemlockCommands"))
     let entry = get(queue, c"firstObject")
     if entry == 0 { return Event {} }
     let event = menu_event(get(entry, c"tag"), get(app.id, c"keyWindow"))

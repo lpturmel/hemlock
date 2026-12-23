@@ -65,6 +65,10 @@ pub fn Window.empty() -> Window { Window {} }
 pub fn start(capture: bool) -> App needs { Mac } {
     assert Mac.main_thread() != 0
     let pool = Mac.push()
+    // Startup's AppKit temporaries can be released before window setup,
+    // menu construction and the first frame compete for memory.
+    let launch = Mac.push()
+    defer Mac.pop(launch)
     let id = get(Mac.cls(c"NSApplication"), c"sharedApplication")
     let policy = if capture { 1u64 } else { 0u64 }
     let _ = Mac.one(id, Mac.sel(c"setActivationPolicy:"), policy)
@@ -108,17 +112,28 @@ priv fn centered(screen: Rect, width: i32, height: i32) -> Rect {
     Rect { x: (screen.x + (screen.w - w) * 0.5).floor(), y: (screen.y + (screen.h - h) * 0.5).floor(), w, h }
 }
 
+priv fn screen_for(display: u64) -> u64 needs { Mac } {
+    let screens = get(Mac.cls(c"NSScreen"), c"screens")
+    if display < get(screens, c"count") {
+        Mac.one(screens, Mac.sel(c"objectAtIndex:"), display)
+    } else {
+        get(Mac.cls(c"NSScreen"), c"mainScreen")
+    }
+}
+
+/// A hint for starting resolution-dependent work before creating the window.
+/// Always use the live window scale for rendering after it opens.
+pub fn display_scale(display: u64) -> f64 needs { Mac } {
+    let scale = Mac.number(screen_for(display), Mac.sel(c"backingScaleFactor"))
+    if scale > 0.0 { scale } else { 1.0 }
+}
+
 priv fn open_window(app: App, options: Options, pipeline: u64) -> Window needs { Mac } {
     let display = options.display
     let min_width = options.min_width
     let min_height = options.min_height
     let sidebar = options.sidebar
-    let screens = get(Mac.cls(c"NSScreen"), c"screens")
-    let screen = if display < get(screens, c"count") {
-        Mac.one(screens, Mac.sel(c"objectAtIndex:"), display)
-    } else {
-        get(Mac.cls(c"NSScreen"), c"mainScreen")
-    }
+    let screen = screen_for(display)
     let rect = centered(frame(screen), std.num.max(options.width, min_width), std.num.max(options.height, min_height))
     // Titled, closable and full-size content. Standard buttons are retained.
     let style = 32771u64

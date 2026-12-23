@@ -3,7 +3,12 @@ namespace hemlock.ink
 // The command mapping is an MTLBuffer shared with the GPU. All offsets
 // are in 32-bit words. Persistent coverage and image data grow from the
 // front. The current frame's commands grow from the opposite end.
-priv const ATLAS: u64 = 65536
+// Six words per index slot. Only recorded text needs replay geometry
+// and command arguments, so those live alongside the text coverage.
+priv const INDEX: u64 = 5120
+priv const BUCKETS: u64 = 896
+priv const ENTRY_WORDS: u64 = 6
+priv const ATLAS: u64 = INDEX + BUCKETS * 4 * ENTRY_WORDS
 priv const CLIPS: u64 = 64
 priv const BIAS: i64 = 1048576
 priv const TILE: u64 = 32
@@ -53,18 +58,22 @@ pub fn begin_gpu(data: u64, capacity: u64, width: u64, height: u64, scale: f64) 
     assert scale > 0.0 && width > 0 && height > 0 && width <= 65536 && height <= 65536
     assert data != 0 && capacity >= 524288 && capacity <= 4294967296
     let limit = capacity / 4
-    let epoch = scale.to_f32().to_bits()
+    let epoch = scale.to_bits()
+    let previous = (word(data,7).to_u64()<<32) | word(data,14).to_u64()
     if word(data, 2).to_u64() != limit || word(data, 5) != 0 ||
-        (word(data, 7) != 0 && word(data, 7) != epoch) {
+        (previous != 0 && previous != epoch) {
         reset_gpu(data, capacity)
     }
     put(data, 4, limit.to_u32())
     put(data, 5, 0)
     put(data, 6, 0)
-    put(data, 7, epoch)
+    put(data, 7, (epoch>>32).to_u32())
+    put(data, 14, (epoch & 0xffffffff).to_u32())
     let _ = Draw.write_row(data + CLIPS * 4, [0u32, 0, width.to_u32(), height.to_u32()], 16)
-    let space = Draw.space()
-    let scratch = Draw.bitmap(0, 1024, 96, 8, 4096, space, 5)
+    // An opaque DeviceGray surface retains CoreText stem darkening,
+    // with one coverage byte per pixel and no unused RGBX channels.
+    let space = Draw.gray()
+    let scratch = Draw.bitmap(0, 1024, 96, 8, 1024, space, 0)
     Images.release(space)
     assert scratch != 0
     Draw.allows_smooth(scratch, true)
