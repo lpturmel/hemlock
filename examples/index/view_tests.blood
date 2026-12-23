@@ -1,0 +1,61 @@
+namespace swatch
+
+test "hex prefixes select a permutation without constructing any rows" {
+    let before = std.perf.heap_allocs()
+    let p = parse("#f2")
+    assert p.count == 65536 && p.high == 0xf20000u32
+    assert p.color(12345) >> 16 == 0xf2u32
+    let exact = parse("#D83b55")
+    assert exact.count == 1 && exact.color(0) == 0xd83b55u32
+    assert parse("Z88").count == 0 && parse("1234567").count == 0
+    assert parse("ab💚").count == 0
+    assert std.perf.heap_allocs() == before
+    let last = parse("4488f")
+    let seen = Set.new<u32>()
+    for i in 0..last.count { assert seen.insert(last.color(i)) }
+    assert seen.len() == 16
+    assert hex(parse("").color(0)) == "#D83B55"
+    assert hex(255) == "#0000FF"
+}
+
+fn on(mut s: State, move msg: Msg, move commands: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut commands)
+    commands
+}
+
+fn event(mut w: ui.Scene<Msg>, mut s: State, mut shell: ui.FakeShell, ev: ui.Input) {
+    w.input_with(mut s, ev, draw, on)
+    let _ = w.step_outline_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+test "search, text input, reset, selection and resize share the actual draw and update paths" {
+    let w = ui.Scene.open<Msg>(256, 914.0, 620.0)
+    let shell = ui.FakeShell {}
+    let s = State {}
+    let _ = w.step_outline_with(s, mut shell, ui.OutlineText {}, draw)
+    let rail_id = ui.key("window").child("rail")
+    let rows = rail_id.child("list")
+    let detail_id = ui.key("window").child("detail")
+    let .Some(list) = w.rect_of(rows) else { assert false; return }
+    let .Some(preview) = w.rect_of(detail_id.child("swatch")) else { assert false; return }
+    let .Some(title) = w.rect_of(rail_id.child("title")) else { assert false; return }
+    assert title.y >= 32.0
+    assert list.h == 454.0 && list.y + list.h <= 620.0
+    assert preview.x > list.x + list.w && preview.w > 450.0 && preview.h > 200.0
+    assert w.rect_of(rows.index(12)).is_some() && w.rect_of(rows.index(13)).is_none()
+    event(mut w, mut s, mut shell, .Key { key: .Down })
+    assert s.list.selected == Option.Some(1u32)
+    event(mut w, mut s, mut shell, .Key { key: .Char(102), mods: ui.Mods { cmd: true } })
+    assert w.focused() == rail_id.child("search").child("input")
+    event(mut w, mut s, mut shell, .Commit { text: "#fff000" })
+    assert s.list.count == 1 && s.palette.color(0) == 0xfff000u32
+    event(mut w, mut s, mut shell, .Key { key: .Escape })
+    assert s.query.is_empty() && s.list.count == 16777216
+    event(mut w, mut s, mut shell, .Key { key: .End })
+    assert s.list.selected == Option.Some(16777215u32)
+    assert w.rect_of(rows.index(16777215)).is_some()
+    event(mut w, mut s, mut shell, .Resize { width: 370.0, height: 480.0 })
+    assert w.rect_of(detail_id).is_none()
+    let .Some(narrow) = w.rect_of(rows) else { assert false; return }
+    assert narrow.w > 330.0 && narrow.h == 314.0
+}

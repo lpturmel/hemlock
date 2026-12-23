@@ -1,0 +1,176 @@
+namespace swatch
+
+enum Msg {
+    Rows(hemlock.desktop.ListEvent)
+    Search(hemlock.desktop.SearchEvent)
+}
+
+struct State {
+    query: str = ""
+    palette: Palette = Palette {}
+    list: hemlock.desktop.List = hemlock.desktop.List { count: 16777216, selected: .Some(0) }
+}
+
+fn update(mut s: State, move msg: Msg, mut commands: ui.Cmds<Msg>) {
+    match move msg {
+        .Rows(ev) => { s.list.apply(ev) }
+        .Search(ev) => {
+            if hemlock.desktop.apply_search(mut s.query, move ev, mut commands) {
+                s.palette = parse(s.query)
+                s.list = hemlock.desktop.List {
+                    count: s.palette.count
+                    selected: if s.palette.count == 0 { .None } else { .Some(0) }
+                }
+            }
+        }
+    }
+}
+
+fn solid(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+fn ink(mut v: ui.View<Msg>, color: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(solid(color)), font: ui.Font.sized(size, face) })
+}
+
+fn surface(mut v: ui.View<Msg>, color: u32, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(solid(color)), radius })
+}
+
+fn grouped(n: u32) -> str {
+    let digits = "$n"
+    let line = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { line.push(",") }
+        line.push(digits[i..i + 1])
+    }
+    line
+}
+
+fn rail(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
+    let panel = surface(mut v, 0x232429, 0.0)
+    let heading = ink(mut v, 0xfafafe, 19.0, ui.FACE_SEMIBOLD)
+    let first = ink(mut v, 0xb4b5c0, 12.0, ui.FACE_REGULAR)
+    let hex_label = ink(mut v, 0xf0f0f5, 13.0, ui.FACE_MONO)
+    let ordinal = ink(mut v, 0xa0a1ae, 11.0, ui.FACE_TABULAR_MONO)
+    let frame = ui.Box { w: .Fixed(width), h: .Fill, style: panel, pad: ui.Insets { left: 14.0, top: 34.0, right: 14.0, bottom: 18.0 }, gap: 12.0 }
+    v.col("rail", frame) { mut v =>
+        v.row("title", ui.Box { h: .Fixed(26.0), align: .Center, gap: 8.0 }) { mut v =>
+            v.system_symbol("mark", "swatchpalette.fill", 22.0, 17.0, 1, .Color(solid(0xff7089)))
+            v.text("name", "Swatches", heading)
+        }
+        hemlock.desktop.search(mut v, "search", "Hex prefix", s.query, hemlock.desktop.SearchStyle {}) { move ev =>
+            .Search(move ev)
+        }
+        v.row("count", ui.Box { h: .Fixed(18.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            let noun = if s.list.count == 1 { "color" } else { "colors" }
+            v.text("total", "${grouped(s.list.count)} $noun", first)
+        }
+        // Two insets, three gaps, title, search and count consume 166 logical points.
+        let vp = hemlock.desktop.Viewport { height: std.f32.max(height - 166.0, 0.0), stride: 38.0 }
+        hemlock.desktop.navigation(mut v, vp) { ev => .Rows(ev) }
+        let style = hemlock.desktop.ListStyle {
+            selected: ui.Style { radius: 7.0, bg: .Some(solid(0x41434d)) }
+        }
+        hemlock.desktop.uniform_list(mut v, "list", s.list, vp, style, { ev => .Rows(ev) }) { mut v, row, selected =>
+            let c = s.palette.color(row)
+            let fill = v.style(ui.Style {
+                radius: 5.0, bg: .Some(solid(c)),
+                border_w: 1.0, border: .Some(ui.Color.from_rgb(0xffffff, 0.15))
+            })
+            v.rect("color", ui.Box.fixed(24.0, 22.0).with_style(fill))
+            v.text("code", hex(c), hex_label)
+            v.space()
+            if selected {
+                v.system_symbol("selected", "checkmark", 16.0, 12.0, 2, .Color(solid(0xffffff)))
+            } else if width > 240.0 {
+                v.text("index", grouped(row + 1), ordinal)
+            }
+        }
+    }
+}
+
+fn meter(mut v: ui.View<Msg>, name: str, value: u32, color: u32, width: f32) {
+    let label = ink(mut v, 0xc4c6cf, 13.0, ui.FACE_MEDIUM)
+    let number = ink(mut v, 0xececf1, 13.0, ui.FACE_TABULAR_MONO)
+    let rail = surface(mut v, 0x33343b, 3.0)
+    let fill = surface(mut v, color, 3.0)
+    v.row(name, ui.Box { h: .Fixed(20.0), gap: 12.0, align: .Center }) { mut v =>
+        v.text_box("channel", name, .Fixed(46.0), .Hug, label)
+        let span = std.f32.max(0.0, width - 102.0)
+        v.stack("bar", ui.Box.fixed(span, 6.0).with_style(rail)) { mut v =>
+            if value > 0 {
+                v.rect("level", ui.Box.fixed(span * value.to_f32() / 255.0, 6.0).with_style(fill))
+            }
+        }
+        v.text_box("value", "$value", .Fixed(32.0), .Hug, number)
+    }
+}
+
+fn contrast(mut v: ui.View<Msg>, key: str, text: str, bg: u32, fg: u32, score: f32) {
+    let box = surface(mut v, bg, 8.0)
+    let label = ink(mut v, fg, 13.0, ui.FACE_MEDIUM)
+    let amount = ink(mut v, fg, 15.0, ui.FACE_SEMIBOLD)
+    v.row(key, ui.Box { h: .Fixed(52.0), gap: 6.0, pad: ui.Insets.xy(14.0, 0.0), align: .Center, style: box }) { mut v =>
+        v.text("tone", text, label)
+        v.space()
+        v.text("ratio", ratio(score), amount)
+    }
+}
+
+fn detail(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let gap: f32 = 14.0
+    let pad: f32 = if w >= 460.0 { 30.0 } else { 16.0 }
+    let span = w - 2.0 * pad
+    let title = ink(mut v, 0xf1f1f7, 15.0, ui.FACE_SEMIBOLD)
+    let hint = ink(mut v, 0xb4b5c0, 12.0, ui.FACE_REGULAR)
+    v.col("detail", ui.Box { h: .Fill, gap, pad: ui.Insets.all(pad) }) { mut v =>
+        let .Some(row) = s.list.selected else {
+            v.text("empty", "No matching color", title)
+            v.text("help", "Use 1–6 hex digits, like #D83.", hint)
+            return
+        }
+        let c = s.palette.color(row)
+        let light = luminance(c)
+        let black = (light + 0.05) / 0.05
+        let white = 1.05 / (light + 0.05)
+        let text = if black >= white { 0x000000u32 } else { 0xffffffu32 }
+        let font = ink(mut v, text, if span > 320.0 { 42.0 } else { 24.0 }, ui.FACE_MONO)
+        let preview = surface(mut v, c, 14.0)
+        v.col("swatch", ui.Box { h: .Fill, style: preview, align: .Center, justify: .Center }) { mut v =>
+            v.text("value", hex(c), font)
+        }
+        if h > 295.0 && span >= 170.0 {
+            v.text("rgb", "sRGB channels", title)
+            meter(mut v, "Red", channel(c, 16), 0xfa676f, span)
+            meter(mut v, "Green", channel(c, 8), 0x65d59d, span)
+            meter(mut v, "Blue", channel(c, 0), 0x709ffc, span)
+        }
+        if h > 430.0 && span > 380.0 {
+            v.text("contrast", "Contrast ratio", title)
+            v.row("samples", ui.Box { gap: 10.0 }) { mut v =>
+                contrast(mut v, "light", "White", 0xffffff, 0x18191e, white)
+                contrast(mut v, "dark", "Black", 0x000000, 0xf5f5fa, black)
+            }
+        }
+        if h > 480.0 && span > 420.0 {
+            v.text("hint", "↑ ↓  Select      ⌘F  Filter by hex prefix      Esc  Clear", hint)
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let w = v.width()
+    let h = v.height()
+    let bg = surface(mut v, 0x17181c, 0.0)
+    let left = if w < 440.0 { w } else { std.f32.clamp(w * 0.335, 208.0, 320.0) }
+    v.row("window", ui.Box { h: .Fill, style: bg }) { mut v =>
+        rail(s, mut v, left, h)
+        if w > left { detail(s, mut v, w - left, h) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        hemlock.desktop.run("Hemlock  ·  Swatches", 914.0, 620.0, State {}, draw, update)
+    }
+}

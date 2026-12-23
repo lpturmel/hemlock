@@ -1,0 +1,63 @@
+namespace hemlock.desktop
+
+pub enum SearchEvent {
+    Edit(str)
+    Focus(ui.Id)
+    Clear
+}
+
+/// Returns true only when a new query needs evaluating. Focus requests use the id
+/// from the active view, so the field can be embedded at any depth.
+pub fn apply_search<Msg>(mut query: str, move ev: SearchEvent, mut commands: ui.Cmds<Msg>) -> bool {
+    match move ev {
+        .Focus(id) => { commands.focus(id); false }
+        .Clear => {
+            commands.focus(ui.Id.none())
+            let changed = !query.is_empty()
+            query = ""
+            changed
+        }
+        .Edit(text) => {
+            if query == text { return false }
+            query = move text
+            true
+        }
+    }
+}
+
+pub struct SearchStyle {
+    height: f32 = 34.0
+    bg: ui.Color = ui.Color.from_rgb(0x323339, 1.0)
+    fg: ui.Color = ui.Color.from_rgb(0xececf1, 1.0)
+    hint: ui.Color = ui.Color.from_rgb(0xa4a4ae, 1.0)
+    accent: ui.Color = ui.Color.from_rgb(0x679fff, 1.0)
+    shortcuts: bool = true
+}
+
+/// Single-line editing with native text input. Set shortcuts to false for secondary fields.
+pub fn search<Msg>(
+    mut v: ui.View<Msg>, key: str, label: str, query: str, style: SearchStyle,
+    send: (move SearchEvent) -> Msg,
+) {
+    let bg = v.style(ui.Style { bg: .Some(style.bg), radius: 8.0, clip_children: true })
+    let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(style.fg), caret_ink: .Some(style.accent), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let right = v.style(ui.Style {
+        color: .Some(style.hint), hover_color: .Some(style.fg), font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(0xffffff, 0.08)), radius: 5.0
+    })
+    v.row(key, ui.Box { h: .Fixed(style.height), align: .Center, gap: 5.0, style: bg, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.system_symbol("glass", "magnifyingglass", 16.0, 12.0, 1, .Color(style.hint))
+        let spec = ui.FieldSpec { h: .Fixed(style.height), style: field }
+        v.field("input", label, query, spec) { move value => send(.Edit(move value)) }
+        let target = v.last_id()
+        if style.shortcuts {
+            v.key(.Char(102), ui.Mods { cmd: true }, send(.Focus(target)))
+            v.key(.Escape, ui.Mods {}, send(.Clear))
+        }
+        if !query.is_empty() {
+            v.button_box("reset", "Clear", .Fixed(48.0), .Fixed(24.0), right, send(.Clear))
+        } else if style.shortcuts {
+            v.text("shortcut", "⌘F", right)
+        }
+    }
+}
