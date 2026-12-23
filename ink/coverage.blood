@@ -36,7 +36,7 @@ fn tint(color: u32, percent: bool) -> Tint {
         let c = hi - lo
         offset = ((l - c * 0.5) - lo) * 255.0
     }
-    Tint { r: r.to_f64() + offset.to_f64(), g: g.to_f64() + offset.to_f64(), b: b.to_f64() + offset.to_f64(), alpha: a }
+    Tint { r: std.num.min(r.to_f64() + offset.to_f64(), 255.0), g: std.num.min(g.to_f64() + offset.to_f64(), 255.0), b: std.num.min(b.to_f64() + offset.to_f64(), 255.0), alpha: a }
 }
 
 fn Tint.composite(t: Tint, pixel: u32, coverage: u32) -> u32 {
@@ -46,7 +46,7 @@ fn Tint.composite(t: Tint, pixel: u32, coverage: u32) -> u32 {
     let r = (((pixel >> 16) & 255).to_f64() * inv + t.r * a).round_ties_even().to_u32()
     let g = (((pixel >> 8) & 255).to_f64() * inv + t.g * a).round_ties_even().to_u32()
     let b = ((pixel & 255).to_f64() * inv + t.b * a).round_ties_even().to_u32()
-    let out = std.num.min((pixel >> 24) + (a * 255.0).round_ties_even().to_u32(), 255)
+    let out = std.num.min((pixel >> 24) + (a.to_f32().to_f64() * 255.0).round_ties_even().to_u32(), 255)
     (out << 24) | (r << 16) | (g << 8) | b
 }
 

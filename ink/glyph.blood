@@ -29,6 +29,10 @@ fn Canvas.draw_glyphs(c: Canvas, line: u64, x: f64, baseline: f64, size: f64, co
     Draw.save(ctx)
     Draw.scale(ctx, s, s)
     Draw.smooth(ctx, c.smoothing)
+    let order = [0u8; 1024]
+    let prior = 0.0
+    let reversed_order = false
+    let begin = 0u64
     let r = 0u64
     while r < n {
         let run = Draw.at(runs, r)
@@ -46,12 +50,36 @@ fn Canvas.draw_glyphs(c: Canvas, line: u64, x: f64, baseline: f64, size: f64, co
             let points = [Point { x: 0.0, y: 0.0 }; 128]
             Draw.glyphs(run, range, mut glyphs)
             Draw.positions(run, range, mut points)
+            let bounds = [Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; 128]
+            let _ = Draw.glyph_bounds(font, 1, glyphs, mut bounds, chunk)
             let i = 0u64
             while i < chunk {
                 let px = (ox + points[i].x * s) - x0
+                // Origin midpoints divide overlapping glyphs into pairs.
+                // Draw descenders last. This keeps rounding at shared
+                // pixels independent of the scratch track they occupy.
+                let cut = ((px + prior) * 0.5).clamp(0.0, width).to_u64()
+                if reversed_order {
+                    while begin < cut {
+                        order[begin] = 1
+                        begin += 1
+                    }
+                } else {
+                    begin = cut
+                }
+                if i > 0 {
+                    reversed_order = (i % tracks == 0) != (bounds[i - 1].y.round() < bounds[i].y.round())
+                }
+                prior = px
                 points[i].x = (px * 4.0).floor() * 0.25 / s
                 points[i].y = (96.0 - base - dy - height * (i % tracks).to_f64()) / s
                 i += 1
+            }
+            if reversed_order && r + 1 == n {
+                while begin < cols {
+                    order[begin] = 1
+                    begin += 1
+                }
             }
             Draw.font_draw(font, glyphs, points, chunk, ctx)
             start += chunk
@@ -68,23 +96,30 @@ fn Canvas.draw_glyphs(c: Canvas, line: u64, x: f64, baseline: f64, size: f64, co
     let j = t
     let src = [0u32; 1024]
     let dst = [0u32; 1024]
+    let second = [0u32; 1024]
     let w = (end - l).to_u64()
     while j < bottom {
         let addr = c.scratch_data + (j - y0.to_i64()).to_u64() * 4096 + (l - x0.to_i64()).to_u64() * 4
 
         let target = c.address(l, j)
         let _ = Draw.read_row(mut dst, target, w * 4)
-        let run_index = 0u64
-        while run_index < tracks {
-            let _ = Draw.read_row(mut src, addr + run_index * rows * 4096, w * 4)
-            let i = 0u64
-            while i < w {
-                let p = src[i]
-                let a = std.num.max(std.num.max(p & 255, (p >> 8) & 255), (p >> 16) & 255)
+        let _ = Draw.read_row(mut src, addr, w * 4)
+        if tracks == 2 {
+            let _ = Draw.read_row(mut second, addr + rows * 4096, w * 4)
+        }
+        let i = 0u64
+        while i < w {
+            let p = src[i]
+            let q = second[i]
+            let a = std.num.max(std.num.max(p & 255, (p >> 8) & 255), (p >> 16) & 255)
+            let b = std.num.max(std.num.max(q & 255, (q >> 8) & 255), (q >> 16) & 255)
+            if a != 0 && b != 0 && order[(l - x0.to_i64()).to_u64() + i] != 0 {
+                dst[i] = c.cover(c.cover(dst[i], color, b), color, a)
+            } else {
                 if a != 0 { dst[i] = c.cover(dst[i], color, a) }
-                i += 1
+                if b != 0 { dst[i] = c.cover(dst[i], color, b) }
             }
-            run_index += 1
+            i += 1
         }
         let _ = Draw.write_row(target, dst, w * 4)
         j += 1
