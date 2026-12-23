@@ -142,13 +142,13 @@ pub fn Window.reserve_gpu(mut win: Window, bytes: u64) -> bool needs { Mac } {
     true
 }
 
-priv fn encode(win: Window, texture: u64) -> std.ffi.Ptr<u8> needs { Mac } {
+priv fn encode(win: Window, texture: u64) -> u64 needs { Mac } {
     if texture == 0 || get(texture, c"width") != win.pixel_width || get(texture, c"height") != win.pixel_height {
-        return std.ffi.Ptr<u8>.null()
+        return 0
     }
-    let cmd = Mac.command_obj(win.queue, Mac.sel(c"commandBuffer"))
-    let encoder = get(cmd.raw(), c"computeCommandEncoder")
-    if encoder == 0 { return std.ffi.Ptr<u8>.null() }
+    let cmd = get(win.queue, c"commandBuffer")
+    let encoder = get(cmd, c"computeCommandEncoder")
+    if encoder == 0 { return 0 }
     set(encoder, c"setComputePipelineState:", win.pipeline)
     Mac.bind_buffer(encoder, Mac.sel(c"setBuffer:offset:atIndex:"), win.buffer, 0, 0)
     Mac.bind_texture(encoder, Mac.sel(c"setTexture:atIndex:"), texture, 0)
@@ -165,10 +165,10 @@ pub fn present_gpu(mut win: Window) -> bool needs { Mac } {
     if flag(win.id, c"isMiniaturized") { win.redraw = true; return false }
     let drawable = get(win.layer_id, c"nextDrawable")
     let cmd = encode(win, get(drawable, c"texture"))
-    if cmd.is_null() { win.redraw = true; return false }
-    set(cmd.raw(), c"presentDrawable:", drawable)
-    win.transfer = get(cmd.raw(), c"retain")
-    send(cmd.raw(), c"commit")
+    if cmd == 0 { win.redraw = true; return false }
+    set(cmd, c"presentDrawable:", drawable)
+    win.transfer = get(cmd, c"retain")
+    send(cmd, c"commit")
     true
 }
 
@@ -181,12 +181,12 @@ pub fn draw_gpu(mut win: Window) -> bool needs { Mac } {
     win.completed = false
     win.elapsed = 0
     let cmd = encode(win, win.target)
-    if cmd.is_null() { return false }
-    send(cmd.raw(), c"commit")
-    send(cmd.raw(), c"waitUntilCompleted")
-    if get(cmd.raw(), c"status") != 4 { metal_error("offscreen draw failed", get(cmd.raw(), c"error")); return false }
-    let start = Mac.gpu_start(cmd)
-    let end = Mac.gpu_end(cmd)
+    if cmd == 0 { return false }
+    send(cmd, c"commit")
+    send(cmd, c"waitUntilCompleted")
+    if get(cmd, c"status") != 4 { metal_error("offscreen draw failed", get(cmd, c"error")); return false }
+    let start = timestamp(cmd, c"GPUStartTime")
+    let end = timestamp(cmd, c"GPUEndTime")
     if start > 0.0 && end > start { win.elapsed = ((end - start) * 1000000000.0).round().to_u64() }
     win.completed = true
     true
@@ -204,4 +204,14 @@ pub fn read_gpu(win: Window, dst: u64, stride: u64) -> bool needs { Mac } {
     let area = Region { origin:Triple {}, size:Triple { x:win.pixel_width, y:win.pixel_height, z:1 } }
     Mac.read_texture(win.target, Mac.sel(c"getBytes:bytesPerRow:fromRegion:mipmapLevel:"), dst, stride, area, 0)
     true
+}
+
+// The optimized Blood 0.0.19 ABI can conflate floating-point and pointer
+// returns from objc_msgSend. Read these offscreen-only statistics as boxed
+// numbers and extract the kCFNumberFloat64Type value into a typed buffer.
+priv fn timestamp(cmd: u64, key: std.ffi.CStr) -> f64 needs { Mac } {
+    let value = Mac.one(cmd, Mac.sel(c"valueForKey:"), ns(key))
+    let out = [0.0f64]
+    if value == 0 || Mac.unpack_time(value, 6, mut out) == 0 { return 0.0 }
+    out[0]
 }

@@ -21,11 +21,7 @@ pub struct Triple { x: u64 = 0, y: u64 = 0, z: u64 = 0 }
 pub struct Region { origin: Triple, size: Triple }
 
 pub extern service Mac {
-    fn command_obj(queue: u64, sel: u64) -> std.ffi.Ptr<u8> = "objc_msgSend"
-    @objc("GPUStartTime")
-    fn gpu_start(cmd: std.ffi.Ptr<u8>) -> f64
-    @objc("GPUEndTime")
-    fn gpu_end(cmd: std.ffi.Ptr<u8>) -> f64
+    fn unpack_time(value: u64, kind: u64, @ptr mut out: [f64]) -> u8 = "CFNumberGetValue"
     fn report(fd: i32, bytes: [u8]) -> i64 = "write"
     fn copy_bytes(dst: u64, src: u64, count: u64) -> u64 = "memcpy"
     fn write_words(dst: u64, @ptr words: [u32], count: u64) -> u64 = "memcpy"
