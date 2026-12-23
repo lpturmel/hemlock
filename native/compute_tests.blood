@@ -1,0 +1,71 @@
+namespace hemlock.native
+
+priv fn test_kernel() -> str {
+    r#"#include <metal_stdlib>
+using namespace metal;
+kernel void hemlock_frame(device const uint *words [[buffer(0)]],
+                          texture2d<float, access::write> surface [[texture(0)]],
+                          uint2 pos [[thread_position_in_grid]]) {
+    if (pos.x >= surface.get_width() || pos.y >= surface.get_height()) return;
+    surface.write(float4(uint4(pos.x, pos.y, words[0], 255)) / 255.0f, pos);
+}"#
+}
+
+test "Metal executes edge tiles, preserves command words on growth and reads padded BGRA rows" {
+    provide { Mac, std.sys.Host } {
+        let pool = Mac.push()
+        defer Mac.pop(pool)
+        // Headless CI may expose no device. Hardware verification runs opt
+        // into a hard requirement. A device that exists must always work.
+        let device = Mac.device()
+        if device == 0 {
+            std.sys.Stdio.eprintln("No Metal device was exposed for the offscreen test")
+            assert (std.sys.Env.var("HEMLOCK_REQUIRE_METAL") ?? "") != "1"
+            return
+        }
+        send(device, c"release")
+        let target = gpu_target(17, 19, test_kernel())
+        assert target.gpu_ready() && target.gpu_buffer() != 0
+        assert target.pixels == 0 && target.stride == 0
+        let initial = target.gpu_capacity()
+        let _ = Mac.write_words(target.gpu_buffer(), [0x56u32], 4)
+        assert target.reserve_gpu(initial + 4)
+        let address = target.gpu_buffer()
+        assert target.gpu_capacity() >= initial + 4
+        assert !target.reserve_gpu(0xffffffffffffffff)
+        assert address == target.gpu_buffer()
+        let out = address + 1024
+        assert !read_gpu(target, out, 96)
+        assert draw_gpu(mut target)
+        assert !read_gpu(target, out, 64)
+        assert read_gpu(target, out, 96)
+        let words = [0u32; 456]
+        let _ = Mac.read_words(mut words, out, 456 * 4)
+        for y in 0..19 {
+            for x in 0..17 {
+                assert words[y * 24 + x] == (0xff000056 | (x.to_u32() << 16) | (y.to_u32() << 8))
+            }
+        }
+        let _ = Mac.write_words(target.gpu_buffer(), [0xabu32], 4)
+        assert draw_gpu(mut target)
+        assert read_gpu(target, out, 96)
+        let _ = Mac.read_words(mut words, out, 456 * 4)
+        assert words[0] == 0xff0000ab
+        assert words[18 * 24 + 16] == 0xff1012ab
+        close(mut target)
+        assert !target.gpu_ready() && target.gpu_buffer() == 0
+        assert !draw_gpu(mut target) && !read_gpu(target, out, 96)
+        close(mut target)
+    }
+}
+
+test "reject malformed Metal targets without constructing a window" {
+    provide { Mac } {
+        assert !gpu_target(17, 0, test_kernel()).gpu_ready()
+        assert !gpu_target(1, 1, "").gpu_ready()
+        assert !gpu_target(20000, 1, test_kernel()).gpu_ready()
+        let empty = Window.empty()
+        assert !empty.reserve_gpu(1)
+        assert !present_gpu(mut empty)
+    }
+}

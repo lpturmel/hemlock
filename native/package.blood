@@ -5,7 +5,7 @@ Package {
         symbols: [
             "objc_getClass", "sel_registerName", "objc_msgSend",
             "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
-            "MTLCreateSystemDefaultDevice", "pthread_main_np",
+            "MTLCreateSystemDefaultDevice", "pthread_main_np", "write", "memcpy", "GPUStartTime", "GPUEndTime",
             "objc_allocateClassPair", "objc_registerClassPair", "class_addMethod",
             "objc_getAssociatedObject", "objc_setAssociatedObject",
             "hemlock_native_*"

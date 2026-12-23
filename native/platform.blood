@@ -17,7 +17,25 @@ pub struct Pair { x: f64, y: f64 }
 @repr(C) @derive(Copy)
 pub struct Triple { x: u64 = 0, y: u64 = 0, z: u64 = 0 }
 
+@repr(C) @derive(Copy)
+pub struct Region { origin: Triple, size: Triple }
+
 pub extern service Mac {
+    fn command_obj(queue: u64, sel: u64) -> std.ffi.Ptr<u8> = "objc_msgSend"
+    @objc("GPUStartTime")
+    fn gpu_start(cmd: std.ffi.Ptr<u8>) -> f64
+    @objc("GPUEndTime")
+    fn gpu_end(cmd: std.ffi.Ptr<u8>) -> f64
+    fn report(fd: i32, bytes: [u8]) -> i64 = "write"
+    fn copy_bytes(dst: u64, src: u64, count: u64) -> u64 = "memcpy"
+    fn write_words(dst: u64, @ptr words: [u32], count: u64) -> u64 = "memcpy"
+    fn read_words(@ptr mut words: [u32], src: u64, count: u64) -> u64 = "memcpy"
+    fn library(obj: u64, sel: u64, source: u64, options: u64, @ptr mut error: [u64]) -> u64 = "objc_msgSend"
+    fn pipeline(obj: u64, sel: u64, kernel: u64, @ptr mut error: [u64]) -> u64 = "objc_msgSend"
+    fn bind_buffer(obj: u64, sel: u64, buffer: u64, offset: u64, index: u64) = "objc_msgSend"
+    fn bind_texture(obj: u64, sel: u64, texture: u64, index: u64) = "objc_msgSend"
+    fn dispatch(obj: u64, sel: u64, move groups: Triple, move threads: Triple) = "objc_msgSend"
+    fn read_texture(obj: u64, sel: u64, dst: u64, stride: u64, move area: Region, mip: u64) = "objc_msgSend"
     fn main_thread() -> i32 = "pthread_main_np"
     fn push() -> u64 = "objc_autoreleasePoolPush"
     fn pop(token: u64) = "objc_autoreleasePoolPop"

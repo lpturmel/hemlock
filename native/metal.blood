@@ -17,7 +17,10 @@ priv fn buffer_capacity(current: u64, needed: u64) -> u64 {
 priv fn finish_transfer(mut win: Window) needs { Mac } {
     if win.transfer != 0 {
         if get(win.transfer, c"status") < 4 { send(win.transfer, c"waitUntilCompleted") }
-        if get(win.transfer, c"status") == 5 { win.redraw = true }
+        if get(win.transfer, c"status") == 5 {
+            metal_error("frame execution failed", get(win.transfer, c"error"))
+            win.redraw = true
+        }
         send(win.transfer, c"release")
         win.transfer = 0
     }
@@ -44,9 +47,9 @@ priv fn resize(mut win: Window) -> bool needs { Mac } {
     if width == win.width && height == win.height && scale == win.scale { return false }
     let pw = (size.w * scale).round().to_u64()
     let ph = (size.h * scale).round().to_u64()
-    let stride = row_bytes(pw)
+    let stride = if win.pipeline == 0 { row_bytes(pw) } else { 0u64 }
     let capacity = buffer_capacity(win.capacity, stride * ph)
-    if capacity != win.capacity {
+    if win.pipeline == 0 && capacity != win.capacity {
         let buffer = Mac.two(win.device, Mac.sel(c"newBufferWithLength:options:"), capacity, 0)
         if buffer == 0 { return false }
         send(win.buffer, c"release")
@@ -70,7 +73,7 @@ priv fn resize(mut win: Window) -> bool needs { Mac } {
 /// by Metal until the next refresh, which waits only if the blit is pending.
 pub fn present(mut win: Window) needs { Mac } {
     finish_transfer(mut win)
-    if win.buffer == 0 { return }
+    if win.buffer == 0 || win.pipeline != 0 { return }
     if flag(win.id, c"isMiniaturized") {
         win.redraw = true
         return
