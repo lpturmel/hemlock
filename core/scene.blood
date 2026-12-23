@@ -1,0 +1,176 @@
+namespace hemlock
+
+/// One draw, already clipped to its mask. Kinds 0..6 are renderer pipelines,
+/// in tie-break order. Kinds 7 and 8 open and close an atomic paint layer.
+/// Members of one layer share its depth. Only sprites need a tile sort key.
+@repr(C) @derive(Copy)
+pub struct Draw {
+    bounds: Rect
+    kind: u32
+    tile: u32 = 0
+    texture: u32 = 0
+}
+
+/// Indexed by original draw number. Slot is relative to this draw's pipeline.
+@repr(C) @derive(Copy)
+pub struct Step {
+    depth: u32 = 0
+    slot: u32 = 0
+}
+
+/// A contiguous run within a single pipeline and texture.
+@repr(C) @derive(Copy, Eq)
+pub struct Batch {
+    kind: u32 = 0
+    first: u32 = 0
+    end: u32 = 0
+}
+
+/// Reused across ordering and sorting. One cell per input command suffices.
+@repr(C) @derive(Copy)
+pub struct Cell {
+    bounds: Rect = Rect {}
+    peak: u32 = 0
+    index: u32 = 0
+}
+
+// The cell at one-based index n summarizes the last lowbit(n) rectangles.
+// Walking backward can skip an entire disjoint subtree or one whose highest
+// depth cannot improve the answer. Shared edges do not impose a dependency.
+fn run_size(n: u64) -> u64 {
+    n - (n & (n - 1))
+}
+
+fn insert(draws: [Draw], steps: [Step], mut cells: [Cell], n: u64, i: u64) -> u32 {
+    let b = draws[i].bounds
+    let depth = 0u32
+    let cursor = n
+    while cursor > 0 {
+        let cell = cells[cursor - 1]
+        if cell.peak <= depth || !b.overlaps(cell.bounds) {
+            cursor -= run_size(cursor)
+        } else {
+            let j = cell.index.to_u64()
+            if steps[j].depth > depth && b.overlaps(draws[j].bounds) { depth = steps[j].depth }
+            cursor -= 1
+        }
+    }
+    depth += 1
+    let merged = Cell { bounds: b, peak: depth, index: i.to_u32() }
+    let start = n + 1 - run_size(n + 1)
+    cursor = n
+    while cursor > start {
+        let child = cells[cursor - 1]
+        merged.bounds = merged.bounds.union(child.bounds)
+        if child.peak > merged.peak { merged.peak = child.peak }
+        cursor -= run_size(cursor)
+    }
+    cells[n] = merged
+    depth
+}
+
+fn before(draws: [Draw], steps: [Step], a: u32, b: u32) -> bool {
+    let i = a.to_u64()
+    let j = b.to_u64()
+    if steps[i].depth != steps[j].depth { return steps[i].depth < steps[j].depth }
+    if draws[i].kind != draws[j].kind { return draws[i].kind < draws[j].kind }
+    draws[i].tile < draws[j].tile
+}
+
+// Stable merge of draw indices. We can reuse the spatial index now that
+// depths are final. Skip a pair of runs when they are already in order.
+fn sort_draws(draws: [Draw], steps: [Step], mut cells: [Cell]) -> u64 {
+    let n = 0u64
+    for i in 0..draws.len() {
+        if draws[i].kind < 7 {
+            cells[n].index = i.to_u32()
+            n += 1
+        }
+    }
+    let width = 1u64
+    while width < n {
+        let base = 0u64
+        while base + width < n {
+            let mid = base + width
+            let end = std.num.min(mid + width, n)
+            if before(draws, steps, cells[mid].index, cells[mid-1].index) {
+                let left = base
+                let right = mid
+                for k in base..end {
+                    if right < end && (left == mid || before(draws, steps, cells[right].index, cells[left].index)) {
+                        let v = cells[right].index
+                        cells[k].peak = v
+                        right += 1
+                    } else {
+                        let v = cells[left].index
+                        cells[k].peak = v
+                        left += 1
+                    }
+                }
+                for k in base..end {
+                    let v = cells[k].peak
+                    cells[k].index = v
+                }
+            }
+            base = end
+        }
+        width *= 2
+    }
+    n
+}
+
+/// Compute exact overlap order, destination slots and GPU batches. All
+/// output arrays are caller-owned. A malformed layer stack, an unknown
+/// pipeline or insufficient storage returns None. No heap allocations.
+pub fn plan(draws: [Draw], mut steps: [Step], mut cells: [Cell], mut batches: [Batch]) -> Option<u32> {
+    let len = draws.len()
+    if len > 4294967294 || len > steps.len() || len > cells.len() || len > batches.len() { return .None }
+    let layer = 0u32
+    let count = 0u64
+    for i in 0..len {
+        let kind = draws[i].kind
+        if kind > 8 { return .None }
+        if kind == 8 {
+            if layer == 0 { return .None }
+            layer = steps[layer.to_u64() - 1].slot
+            steps[i] = Step {}
+        } else if kind == 7 || layer == 0 {
+            let depth = insert(draws, steps, mut cells, count, i)
+            count += 1
+            steps[i] = Step { depth, slot: layer }
+            if kind == 7 { layer = i.to_u32() + 1 }
+        } else {
+            let depth = steps[layer.to_u64() - 1].depth
+            steps[i] = Step { depth }
+        }
+    }
+    if layer != 0 { return .None }
+    let n = sort_draws(draws, steps, mut cells)
+    let slots = [0u32, 0, 0, 0, 0, 0, 0]
+    let runs = 0u64
+    let last_texture = 0u32
+    for j in 0..n {
+        let i = cells[j].index.to_u64()
+        let k = draws[i].kind.to_u64()
+        let pos = slots[k]
+        slots[k] += 1
+        steps[i].slot = pos
+        if runs == 0 || batches[runs-1].kind != draws[i].kind || last_texture != draws[i].texture {
+            batches[runs] = Batch { kind: draws[i].kind, first: pos, end: pos + 1 }
+            last_texture = draws[i].texture
+            runs += 1
+        } else {
+            batches[runs-1].end = pos + 1
+        }
+    }
+    .Some(runs.to_u32())
+}
+
+/// Returns batch count plus one. Zero is reserved for failure.
+@export("hemlock_plan")
+pub fn plan_abi(draws: [Draw], mut steps: [Step], mut cells: [Cell], mut batches: [Batch]) -> u32 {
+    match plan(draws, mut steps, mut cells, mut batches) {
+        .Some(n) => n + 1
+        .None => 0
+    }
+}

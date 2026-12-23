@@ -1,0 +1,37 @@
+namespace hemlock
+
+test "overlap, shared edges, atomic layers, nested layers and texture splits" {
+    let a = Rect.xywh(0.0, 0.0, 1.0, 1.0)
+    let b = Rect.xywh(1.0, 0.0, 1.0, 1.0)
+    let both = a.union(b)
+    let draws = [
+        Draw {bounds: a, kind: 1}, Draw {bounds: b, kind: 1},
+        Draw {bounds: both, kind: 7}, Draw {bounds: b, kind: 4, tile: 5},
+        Draw {bounds: a, kind: 7}, Draw {bounds: a, kind: 4, tile: 3, texture: 2},
+        Draw {bounds: a, kind: 8}, Draw {bounds: a, kind: 4, tile: 1, texture: 2},
+        Draw {bounds: both, kind: 8}, Draw {bounds: b, kind: 1}
+    ]
+    let steps = [Step {}, Step {}, Step {}, Step {}, Step {}, Step {}, Step {}, Step {}, Step {}, Step {}]
+    let cells = [Cell {}, Cell {}, Cell {}, Cell {}, Cell {}, Cell {}, Cell {}, Cell {}, Cell {}, Cell {}]
+    let runs = [Batch {}, Batch {}, Batch {}, Batch {}, Batch {}, Batch {}, Batch {}, Batch {}, Batch {}, Batch {}]
+    let n = plan(draws, mut steps, mut cells, mut runs) ?? 0
+    assert n == 5
+    assert steps[0].depth == 1 && steps[1].depth == 1
+    assert steps[3].depth == 2 && steps[7].depth == 2 && steps[5].depth == 3
+    assert steps[9].depth == 3
+    assert steps[7].slot == 0 && steps[3].slot == 1 && steps[5].slot == 2
+    assert runs[0] == Batch {kind: 1, first: 0, end: 2}
+}
+
+test "reject unmatched layer and short workspaces" {
+    let d = [Draw {bounds: Rect {}, kind: 7}]
+    let s = [Step {}]
+    let c = [Cell {}]
+    let b = [Batch {}]
+    assert plan(d, mut s, mut c, mut b).is_none()
+    d[0].kind = 8
+    assert plan(d, mut s, mut c, mut b).is_none()
+    d[0].kind = 1
+    let extra = [d[0], d[0]]
+    assert plan(extra, mut s, mut c, mut b).is_none()
+}
