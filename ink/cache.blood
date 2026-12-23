@@ -1,0 +1,214 @@
+namespace hemlock.ink
+
+@derive(Copy, Eq)
+enum Source {
+    File
+    Type
+    Thumb
+}
+
+struct Request {
+    name: str
+    source: Source
+    side: u32
+    id: u64
+}
+
+struct Slot {
+    name: str
+    source: Source
+    side: u32
+    id: u64
+    touched: u64
+    image: Image = Image {}
+    pending: bool = true
+}
+
+struct Entries {
+    slots: Vec<Slot> = []
+    sequence: u64 = 0
+    cost: u64 = 0
+}
+
+pub struct Cache {
+    priv table: std.sync.Mutex<Entries>
+    priv jobs: std.sync.Channel<Request>
+    priv wake: std.sync.Channel<bool>
+}
+
+pub fn Cache.new() -> Cache {
+    Cache {
+        table: std.sync.Mutex.new(Entries {})
+        jobs: std.sync.Channel.new<Request>(96)
+        wake: std.sync.Channel.new<bool>(1)
+    }
+}
+
+fn Entries.find(mut entries: Entries, source: Source, name: str, side: u32) -> Option<u64> {
+    entries.sequence += 1
+    let i = 0u64
+    while i < entries.slots.len() {
+        let s = entries.slots[i]
+        if s.source == source && s.side == side && s.name == name {
+            entries.slots[i].touched = entries.sequence
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn Image.cost(img: Image) -> u64 {
+    img.width * img.height * 4
+}
+
+fn Entries.evict(mut entries: Entries) -> bool needs { Images } {
+    let oldest = entries.sequence
+    let victim = entries.slots.len()
+    let i = 0u64
+    while i < entries.slots.len() {
+        let s = entries.slots[i]
+        if !s.pending && s.touched <= oldest {
+            oldest = s.touched
+            victim = i
+        }
+        i += 1
+    }
+    let slot = entries.slots.swap_remove(victim) ?? { return false }
+    entries.cost -= slot.image.cost()
+    slot.image.release()
+    true
+}
+
+fn Cache.request(cache: Cache, source: Source, name: str, side: u32) -> Image needs { Images } {
+    if name.is_empty() || side == 0 { return Image {} }
+    cache.table.with() { mut table =>
+        if table.find(source, name, side) is .Some(i) {
+            let image = table.slots[i].image
+            if image.valid() { return image.retain() }
+            return Image {}
+        }
+        if table.slots.len() >= 512 && !table.evict() { return Image {} }
+        let id = table.sequence
+        let req = Request { name: name.clone(), source: source, side: side, id: id }
+        if cache.jobs.try_send(move req).is_ok() {
+            table.slots.push(Slot { name: name.clone(), source: source, side: side, id: id, touched: id })
+        }
+        Image {}
+    }
+}
+
+fn Cache.publish(cache: Cache, id: u64, move image: Image) needs { Images } {
+
+    cache.table.with() { mut entries =>
+        let i = 0u64
+        while i < entries.slots.len() {
+            if entries.slots[i].id == id {
+                let img = image.retain()
+                entries.cost += img.cost()
+                entries.slots[i].pending = false
+                entries.slots[i].image = move img
+                while entries.cost > 67108864 {
+                    if !entries.evict() { break }
+                }
+                return
+            }
+            i += 1
+        }
+    }
+    image.release()
+    let _ = cache.wake.try_send(true)
+}
+
+/// Run inside a fork in the same scope as the event loop. More than one
+/// worker can service a cache. The request queue holds up to 96 unique misses.
+pub fn Cache.serve(cache: Cache) needs { Images } {
+    while true {
+        let req = cache.jobs.recv() ?? { break }
+        if cache.jobs.is_closed() { break }
+        let img = match req.source {
+            .File => file_icon(req.name, req.side.to_f32())
+            .Type => type_icon(req.name, req.side.to_f32())
+            .Thumb => {
+                let thumb = thumbnail(req.name, req.side)
+                if thumb.valid() { move thumb } else { file_icon(req.name, req.side.to_f32()) }
+            }
+        }
+        cache.publish(req.id, move img)
+    }
+}
+
+/// Returns true once for each burst of loaded images. Redraw when true.
+pub fn Cache.poll(cache: Cache) -> bool { cache.wake.try_recv().is_ok() }
+
+/// Stop accepting requests. Join workers before calling release().
+pub fn Cache.stop(cache: Cache) { cache.jobs.close() }
+
+/// Evict all results and discard in-flight responses after a filesystem change.
+pub fn Cache.clear(cache: Cache) needs { Images } {
+    cache.table.with() { mut entries =>
+        while !entries.slots.is_empty() {
+            let slot = entries.slots.pop() ?? { break }
+            slot.image.release()
+        }
+        entries.cost = 0
+    }
+}
+
+pub fn Cache.release(move cache: Cache) needs { Images } {
+    cache.clear()
+    let Cache { table, jobs, wake } = move cache
+    let _ = table.into_inner()
+    jobs.release()
+    wake.release()
+}
+
+fn icon_tier(size: f32) -> u32 {
+    if size <= 20.0 { 16 } else if size <= 128.0 { 64 } else { 256 }
+}
+
+pub fn Cache.icon(cache: Cache, c: Canvas, path: str, x: f32, y: f32, size: f32) needs { Graphics } {
+    let img = cache.request(.File, path, icon_tier(size))
+    c.paint(img, x, y, size, size)
+    img.release()
+}
+
+pub fn Cache.type_icon(cache: Cache, c: Canvas, kind: str, x: f32, y: f32, size: f32) needs { Graphics } {
+    let img = cache.request(.Type, kind, icon_tier(size))
+    c.paint(img, x, y, size, size)
+    img.release()
+}
+
+pub fn Cache.image(cache: Cache, c: Canvas, path: str, x: f32, y: f32, w: f32, h: f32) needs { Graphics } {
+    if w <= 0.0 || h <= 0.0 { return }
+    let side = if w > h { w } else { h }
+    let px = (side.to_f64() * c.scale).ceil().to_u32()
+    let bucket = if px <= 64 { 64u32 } else if px <= 256 { 256u32 } else if px <= 1024 { 1024u32 } else { 2048u32 }
+    let img = cache.request(.Thumb, path, bucket)
+    c.paint(img, x, y, w, h)
+    img.release()
+}
+
+test "off-thread lookup deduplicates pending rows and closes cleanly" {
+    provide { Graphics, std.tasks.PoolTasks } {
+        let cache = Cache.new()
+        let c = begin(0, 16, 16, 64, 1.0)
+        c.clear()
+        cache.type_icon(c, "public.folder", 0.0, 0.0, 16.0)
+        cache.type_icon(c, "public.folder", 0.0, 0.0, 16.0)
+        assert cache.jobs.len() == 1
+        assert c.pixel(8, 8) == 0
+        scope {
+            let worker = fork { cache.serve() }
+            assert cache.wake.recv_timeout(5000000000).is_ok()
+            assert !cache.poll()
+            cache.type_icon(c, "public.folder", 0.0, 0.0, 16.0)
+            assert c.pixel(8, 8) != 0
+            assert cache.jobs.len() == 0
+            cache.stop()
+            std.tasks.Task.join_ok(move worker)
+        }
+        c.end()
+        cache.release()
+    }
+}

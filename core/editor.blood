@@ -1,0 +1,71 @@
+namespace hemlock
+
+/// Single-line editing with UTF-8 byte offsets. Keep the selection anchor
+/// fixed during extension and collapse it to the caret after replacement.
+pub struct Editor {
+    text: str = ""
+    caret: u64 = 0
+    anchor: u64 = 0
+}
+
+pub fn Editor.new(text: str) -> Editor {
+    Editor { text: text.clone(), caret: text.len(), anchor: text.len() }
+}
+
+pub fn Editor.all(mut e: Editor) {
+    e.anchor = 0
+    e.caret = e.text.len()
+}
+
+pub fn Editor.selected(e: Editor) -> str {
+    e.text[std.num.min(e.anchor, e.caret)..std.num.max(e.anchor, e.caret)].clone()
+}
+
+pub fn Editor.insert(mut e: Editor, text: str) {
+    let first = std.num.min(e.anchor, e.caret)
+    let end = std.num.max(e.anchor, e.caret)
+    let value = e.text[0..first].clone()
+    value.push(text.replace("\n", "").replace("\r", ""))
+    e.caret = value.len()
+    e.anchor = e.caret
+    value.push(e.text[end..e.text.len()])
+    e.text = move value
+}
+
+pub fn Editor.seek(mut e: Editor, index: u64, extend: bool) {
+    e.caret = e.text.floor_char_boundary(std.num.min(index, e.text.len()))
+    if !extend { e.anchor = e.caret }
+}
+
+pub fn Editor.step(mut e: Editor, delta: i32, extend: bool) {
+    let i = e.caret
+    if !extend && e.anchor != i {
+        i = if delta < 0 { std.num.min(i, e.anchor) } else { std.num.max(i, e.anchor) }
+    } else if delta < 0 && i > 0 {
+        i = e.text.floor_char_boundary(i - 1)
+    } else if delta > 0 && i < e.text.len() {
+        i += 1
+        while i < e.text.len() && !e.text.is_char_boundary(i) { i += 1 }
+    }
+    e.seek(i, extend)
+}
+
+pub fn Editor.erase(mut e: Editor, backwards: bool) {
+    if e.anchor == e.caret { e.step(if backwards { -1 } else { 1 }, true) }
+    e.insert("")
+}
+
+test "selection and deletion never split UTF-8 code points" {
+    let e = Editor.new("répertoire/猫")
+    e.erase(true)
+    assert e.text == "répertoire/"
+    e.seek(2, false)
+    assert e.caret == 1
+    e.step(1, true)
+    assert e.selected() == "é"
+    e.insert("e")
+    assert e.text == "repertoire/"
+    e.all()
+    e.insert("⤴\r\n")
+    assert e.text == "⤴"
+}

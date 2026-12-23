@@ -1,0 +1,10 @@
+Package {
+    name: "hemlock.ink"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["memcpy", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
+            "NSWorkspace", "sharedWorkspace", "iconForFile:", "iconForFileType:",
+            "CGImageForProposedRect:context:hints:", "CG*", "CF*", "CT*", "kCT*", "kCF*", "kCG*", "NSFont", "fontWithName:size:", "systemFontOfSize:weight:"]
+        macos: Link { frameworks: ["AppKit", "CoreGraphics", "CoreText", "CoreFoundation", "ImageIO"] }
+    }
+}

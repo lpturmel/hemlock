@@ -1,0 +1,65 @@
+namespace hemlock.native
+
+// Draw into the CPU mapping of a shared Metal buffer, avoiding a CPU upload
+// and any additional bitmap allocation. The blit copies exactly the valid
+// pixels of each scanline. Metal requires aligned offsets and row lengths.
+priv fn row_bytes(width: u64) -> u64 { ((width * 4 + 255) / 256) * 256 }
+
+priv fn install_metal(device: u64, view: u64, transparent: bool) -> u64 needs { Mac } {
+    let layer_id = get(Mac.cls(c"CAMetalLayer"), c"layer")
+    set(layer_id, c"setDevice:", device)
+    set(layer_id, c"setPixelFormat:", 80)
+    set_flag(layer_id, c"setFramebufferOnly:", false)
+    set_flag(layer_id, c"setOpaque:", !transparent)
+    set(layer_id, c"setMaximumDrawableCount:", 2)
+    set(view, c"setLayer:", layer_id)
+    set_flag(view, c"setWantsLayer:", true)
+    layer_id
+}
+
+priv fn resize(mut win: Window) -> bool needs { Mac } {
+    let size = frame(win.view)
+    let scale = Mac.number(win.id, Mac.sel(c"backingScaleFactor"))
+    let width = size.w.round().to_i32()
+    let height = size.h.round().to_i32()
+    if width < 1 || height < 1 || scale <= 0.0 { return false }
+    if width == win.width && height == win.height && scale == win.scale { return false }
+    let pw = (size.w * scale).round().to_u64()
+    let ph = (size.h * scale).round().to_u64()
+    let stride = row_bytes(pw)
+    let buffer = Mac.two(win.device, Mac.sel(c"newBufferWithLength:options:"), stride * ph, 0)
+    if buffer == 0 { return false }
+    send(win.buffer, c"release")
+    win.buffer = buffer
+    win.pixels = get(buffer, c"contents")
+    win.width = width
+    win.height = height
+    win.scale = scale
+    win.pixel_width = pw
+    win.pixel_height = ph
+    win.stride = stride
+    Mac.set_number(win.layer_id, Mac.sel(c"setContentsScale:"), scale)
+    Mac.set_size(win.layer_id, Mac.sel(c"setDrawableSize:"), Pair { x:pw.to_f64(), y:ph.to_f64() })
+    lights(win)
+    true
+}
+
+pub fn present(mut win: Window) needs { Mac } {
+    if win.buffer != 0 && !flag(win.id, c"isMiniaturized") {
+        let drawable = get(win.layer_id, c"nextDrawable")
+        if drawable != 0 {
+            let texture = get(drawable, c"texture")
+            let cmd = get(win.queue, c"commandBuffer")
+            let blit = get(cmd, c"blitCommandEncoder")
+            let size = Triple { x: win.pixel_width, y: win.pixel_height, z: 1 }
+            let op = Mac.sel(c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:")
+            Mac.copy(blit, op, win.buffer, 0, win.stride, win.stride * win.pixel_height, size, texture, 0, 0, Triple {})
+            send(blit, c"endEncoding")
+            set(cmd, c"presentDrawable:", drawable)
+            send(cmd, c"commit")
+            // A single mapping is reused immediately by the next frame.
+            // The compositor presents asynchronously after the copy.
+            send(cmd, c"waitUntilCompleted")
+        }
+    }
+}

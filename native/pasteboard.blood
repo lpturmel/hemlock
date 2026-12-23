@@ -1,0 +1,65 @@
+namespace hemlock.native
+
+priv fn ns_text(s: str) -> u64 needs { Mac } {
+    let bytes = std.bytes.of_str(s)
+    string(bytes.view_of())
+}
+
+priv fn board() -> u64 needs { Mac } { get(Mac.cls(c"NSPasteboard"), c"generalPasteboard") }
+
+priv fn file_url(path: str) -> u64 needs { Mac } {
+    if !path.starts_with("/") { return 0 }
+    Mac.one(Mac.cls(c"NSURL"), Mac.sel(c"fileURLWithPath:"), ns_text(path))
+}
+
+priv fn array_of(object: u64) -> u64 needs { Mac } {
+    Mac.one(Mac.cls(c"NSArray"), Mac.sel(c"arrayWithObject:"), object)
+}
+
+priv fn file_urls(pasteboard: u64) -> u64 needs { Mac } {
+    let classes = array_of(Mac.cls(c"NSURL"))
+    Mac.two(pasteboard, Mac.sel(c"readObjectsForClasses:options:"), classes, 0)
+}
+
+priv fn paths_from(urls: u64) -> Vec<str> needs { Mac } {
+    let paths: Vec<str> = []
+    let count = get(urls, c"count")
+    let i = 0u64
+    while i < count {
+        let url = Mac.one(urls, Mac.sel(c"objectAtIndex:"), i)
+        if flag(url, c"isFileURL") {
+            let path = string_value(get(url, c"path"))
+            if !path.is_empty() { paths.push(move path) }
+        }
+        i += 1
+    }
+    paths
+}
+
+/// Copy native file URLs. An empty or invalid selection leaves the pasteboard intact.
+pub fn write_paths(paths: [str]) needs { Mac } {
+    let urls = get(Mac.cls(c"NSMutableArray"), c"array")
+    let i = 0u64
+    while i < paths.len() {
+        let url = file_url(paths[i])
+        if url != 0 { set(urls, c"addObject:", url) }
+        i += 1
+    }
+    if get(urls, c"count") != 0 {
+        let pasteboard = board()
+        let _ = get(pasteboard, c"clearContents")
+        let _ = Mac.one(pasteboard, Mac.sel(c"writeObjects:"), urls)
+    }
+}
+
+pub fn read_paths() -> Vec<str> needs { Mac } { paths_from(file_urls(board())) }
+
+pub fn write_text(text: str) needs { Mac } {
+    let pasteboard = board()
+    let _ = get(pasteboard, c"clearContents")
+    let _ = Mac.two(pasteboard, Mac.sel(c"setString:forType:"), ns_text(text), ns(c"public.utf8-plain-text"))
+}
+
+pub fn read_text() -> str needs { Mac } {
+    string_value(Mac.one(board(), Mac.sel(c"stringForType:"), ns(c"public.utf8-plain-text")))
+}

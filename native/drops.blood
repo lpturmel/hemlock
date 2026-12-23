@@ -1,0 +1,141 @@
+namespace hemlock.native
+
+// Associate retained queues with the application. A callback may run inside
+// AppKit's private tracking loop, so never borrow a Blood App or Window across
+// the callback. Pending URLs survive the current autorelease pool.
+priv fn pending(app: u64, key: std.ffi.CStr) -> u64 needs { Mac } {
+    let sel = Mac.sel(key)
+    let queue = Mac.association(app, sel)
+    if queue == 0 {
+        queue = get(Mac.cls(c"NSMutableArray"), c"array")
+        Mac.associate(app, sel, queue, 1)
+    }
+    queue
+}
+
+priv fn application() -> u64 needs { Mac } {
+    get(Mac.cls(c"NSApplication"), c"sharedApplication")
+}
+
+@c_fn("hemlock_native_open_urls")
+pub fn open_urls(_target: u64, _cmd: u64, app: u64, urls: u64) needs { Mac } {
+    set(pending(app, c"hemlockOpen"), c"addObjectsFromArray:", urls)
+}
+
+@c_fn("hemlock_native_drag_source")
+pub fn source_mask(_view: u64, _cmd: u64, _session: u64, context: u64) -> u64 {
+    // Copy, generic and move. Outside the application, also link and delete.
+    if context == 0 { 55 } else { 21 }
+}
+
+priv fn operation(mask: u64, option: bool) -> u64 {
+    if (mask & 16) != 0 && !option { 16 }
+    else if (mask & 1) != 0 { 1 }
+    else if (mask & 4) != 0 { 4 }
+    else { 0 }
+}
+
+@c_fn("hemlock_native_drag_enter")
+pub fn drag_enter(_view: u64, _cmd: u64, sender: u64) -> u64 needs { Mac } {
+    let flags = get(Mac.cls(c"NSEvent"), c"modifierFlags")
+    operation(get(sender, c"draggingSourceOperationMask"), (flags & 524288) != 0)
+}
+
+@c_fn("hemlock_native_drop")
+pub fn received_drop(view: u64, _cmd: u64, sender: u64) -> u8 needs { Mac } {
+    let urls = file_urls(get(sender, c"draggingPasteboard"))
+    if get(urls, c"count") == 0 { return 0 }
+    let window = get(view, c"window")
+    let at = Mac.point(sender, Mac.sel(c"draggingLocation"))
+    let flags = get(Mac.cls(c"NSEvent"), c"modifierFlags")
+    if (get(sender, c"draggingSourceOperationMask") & 16) == 0 { flags |= 524288 }
+    let packet = get(Mac.cls(c"NSMutableArray"), c"array")
+    let number = Mac.cls(c"NSNumber")
+    let encode = Mac.sel(c"numberWithUnsignedLongLong:")
+    set(packet, c"addObject:", Mac.one(number, encode, window))
+    set(packet, c"addObject:", Mac.one(number, encode, flags))
+    set(packet, c"addObject:", Mac.one(number, encode, at.x.to_bits()))
+    set(packet, c"addObject:", Mac.one(number, encode, (frame(view).h - at.y).to_bits()))
+    set(packet, c"addObject:", urls)
+    set(pending(application(), c"hemlockDrops"), c"addObject:", packet)
+    1
+}
+
+priv fn delegate(app: u64) -> u64 needs { Mac } {
+    let name = c"HemlockApplicationDelegate"
+    let cls = Mac.cls(name)
+    if cls == 0 {
+        cls = Mac.new_class(Mac.cls(c"NSObject"), name, 0)
+        assert Mac.method(cls, Mac.sel(c"application:openURLs:"), Mac.urls_callback().raw(), c"v@:@@") != 0
+        Mac.register(cls)
+    }
+    let obj = get(cls, c"new")
+    set(app, c"setDelegate:", obj)
+    obj
+}
+
+priv fn content_class() -> u64 needs { Mac } {
+    let name = c"HemlockMetalView"
+    let cls = Mac.cls(name)
+    if cls == 0 {
+        cls = Mac.new_class(Mac.cls(c"NSView"), name, 0)
+        let enter = Mac.enter_callback().raw()
+        assert Mac.method(cls, Mac.sel(c"draggingEntered:"), enter, c"Q@:@") != 0
+        assert Mac.method(cls, Mac.sel(c"draggingUpdated:"), enter, c"Q@:@") != 0
+        assert Mac.method(cls, Mac.sel(c"performDragOperation:"), Mac.drop_callback().raw(), c"B@:@") != 0
+        assert Mac.method(cls, Mac.sel(c"draggingSession:sourceOperationMaskForDraggingContext:"),
+            Mac.source_callback().raw(), c"Q@:@q") != 0
+        Mac.register(cls)
+    }
+    cls
+}
+
+priv fn packet_number(packet: u64, index: u64) -> u64 needs { Mac } {
+    get(Mac.one(packet, Mac.sel(c"objectAtIndex:"), index), c"unsignedLongLongValue")
+}
+
+priv fn external_event(app: App) -> Event needs { Mac } {
+    let urls = pending(app.id, c"hemlockOpen")
+    if get(urls, c"count") != 0 {
+        let paths = paths_from(urls)
+        send(urls, c"removeAllObjects")
+        return Event { kind: 100, window:get(app.id, c"keyWindow"), paths:move paths }
+    }
+    let drops = pending(app.id, c"hemlockDrops")
+    let packet = get(drops, c"firstObject")
+    if packet == 0 { return Event {} }
+    let event = event_for(101, packet_number(packet, 0), packet_number(packet, 1))
+    event.x = std.f64.from_bits(packet_number(packet, 2))
+    event.y = std.f64.from_bits(packet_number(packet, 3))
+    event.paths = paths_from(Mac.one(packet, Mac.sel(c"objectAtIndex:"), 4))
+    set(drops, c"removeObjectAtIndex:", 0)
+    event
+}
+
+/// Begin a native drag during a left-button drag event. The source is the
+/// window's content view. Items and their preview images belong to AppKit.
+pub fn drag_files(win: Window, paths: [str]) -> bool needs { Mac } {
+    let event = Mac.association(application(), Mac.sel(c"hemlockMouseEvent"))
+    if event == 0 || get(event, c"type") != 6 || get(event, c"window") != win.id { return false }
+    let at = Mac.point(event, Mac.sel(c"locationInWindow"))
+    let workspace = get(Mac.cls(c"NSWorkspace"), c"sharedWorkspace")
+    let items = get(Mac.cls(c"NSMutableArray"), c"array")
+    let i = 0u64
+    while i < paths.len() {
+        let url = file_url(paths[i])
+        if url != 0 {
+            let item = Mac.one(alloc(c"NSDraggingItem"), Mac.sel(c"initWithPasteboardWriter:"), url)
+            let image = Mac.one(workspace, Mac.sel(c"iconForFile:"), get(url, c"path"))
+            let shift = std.num.min(i, 4u64).to_f64() * 4.0
+            let rect = Rect { x:at.x - 24.0 + shift, y:at.y - 24.0 - shift, w:48.0, h:48.0 }
+            Mac.drag_frame(item, Mac.sel(c"setDraggingFrame:contents:"), rect, image)
+            set(items, c"addObject:", item)
+            send(item, c"release")
+        }
+        i += 1
+    }
+    if get(items, c"count") == 0 { return false }
+    let session = Mac.three(win.view, Mac.sel(c"beginDraggingSessionWithItems:event:source:"), items, event, win.view)
+    set_flag(session, c"setAnimatesToStartingPositionsOnCancelOrFail:", true)
+    session != 0
+}

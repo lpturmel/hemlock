@@ -1,0 +1,85 @@
+namespace hemlock.native
+
+// Objective-C selectors must be sent with the ABI of each method. All object
+// handles and NSUInteger values here are 64-bit. Move passes aggregates by
+// value, including CGRect, CGSize and Metal's three-component extents.
+@repr(C) @derive(Copy)
+pub struct Rect {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct Pair { x: f64, y: f64 }
+
+@repr(C) @derive(Copy)
+pub struct Triple { x: u64 = 0, y: u64 = 0, z: u64 = 0 }
+
+pub extern service Mac {
+    fn main_thread() -> i32 = "pthread_main_np"
+    fn push() -> u64 = "objc_autoreleasePoolPush"
+    fn pop(token: u64) = "objc_autoreleasePoolPop"
+    fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn get(obj: u64, sel: u64) -> u64 = "objc_msgSend"
+    fn flag(obj: u64, sel: u64) -> u8 = "objc_msgSend"
+    fn small(obj: u64, sel: u64) -> u16 = "objc_msgSend"
+    fn number(obj: u64, sel: u64) -> f64 = "objc_msgSend"
+    fn one(obj: u64, sel: u64, a: u64) -> u64 = "objc_msgSend"
+    fn two(obj: u64, sel: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
+    fn three(obj: u64, sel: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend"
+    fn set(obj: u64, sel: u64, a: u64) = "objc_msgSend"
+    fn set_flag(obj: u64, sel: u64, a: u8) = "objc_msgSend"
+    fn send(obj: u64, sel: u64) = "objc_msgSend"
+    fn set_number(obj: u64, sel: u64, x: f64) = "objc_msgSend"
+    fn color(obj: u64, sel: u64, r: f64, g: f64, b: f64, a: f64) -> u64 = "objc_msgSend"
+    fn date(obj: u64, sel: u64, seconds: f64) -> u64 = "objc_msgSend"
+    fn text(obj: u64, sel: u64, @ptr bytes: [u8], len: u64, enc: u64) -> u64 = "objc_msgSend"
+    fn string(obj: u64, sel: u64, s: std.ffi.CStr) -> u64 = "objc_msgSend"
+    fn utf8(obj: u64, sel: u64) -> std.ffi.CStr = "objc_msgSend"
+    fn frame(obj: u64, sel: u64) -> Rect = "objc_msgSend"
+    fn point(obj: u64, sel: u64) -> Pair = "objc_msgSend"
+    fn set_size(obj: u64, sel: u64, move size: Pair) = "objc_msgSend"
+    fn set_frame(obj: u64, sel: u64, move frame: Rect) = "objc_msgSend"
+    fn view_init(obj: u64, sel: u64, move frame: Rect) -> u64 = "objc_msgSend"
+    fn window_init(obj: u64, sel: u64, move frame: Rect, style: u64, backing: u64, delay: u8) -> u64 = "objc_msgSend"
+    fn below(obj: u64, sel: u64, child: u64, order: i64, relative: u64) = "objc_msgSend"
+    fn next(obj: u64, sel: u64, mask: u64, deadline: u64, mode: u64, dequeue: u8) -> u64 = "objc_msgSend"
+    fn new_class(base: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair"
+    fn register(cls: u64) = "objc_registerClassPair"
+    fn method(cls: u64, sel: u64, implementation: u64, types: std.ffi.CStr) -> u8 = "class_addMethod"
+    fn associate(obj: u64, key: u64, value: u64, policy: u64) = "objc_setAssociatedObject"
+    fn association(obj: u64, key: u64) -> u64 = "objc_getAssociatedObject"
+    fn drag_frame(obj: u64, sel: u64, move rect: Rect, contents: u64) = "objc_msgSend"
+    @c_symbol("hemlock_native_open_urls")
+    fn urls_callback() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>
+    @c_symbol("hemlock_native_drag_source")
+    fn source_callback() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> u64>
+    @c_symbol("hemlock_native_drag_enter")
+    fn enter_callback() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @c_symbol("hemlock_native_drop")
+    fn drop_callback() -> std.ffi.CFn<fn(u64, u64, u64) -> u8>
+    fn set_handler(workspace: u64, sel: u64, application: u64, content_type: u64, completion: u64) = "objc_msgSend"
+    fn device() -> u64 = "MTLCreateSystemDefaultDevice"
+    fn copy(obj: u64, sel: u64, source: u64, offset: u64, stride: u64, image: u64,
+            move size: Triple, dest: u64, slice: u64, level: u64, move origin: Triple) = "objc_msgSend"
+}
+
+priv fn get(obj: u64, sel: std.ffi.CStr) -> u64 needs { Mac } { Mac.get(obj, Mac.sel(sel)) }
+priv fn send(obj: u64, sel: std.ffi.CStr) needs { Mac } { Mac.send(obj, Mac.sel(sel)) }
+priv fn set(obj: u64, sel: std.ffi.CStr, arg: u64) needs { Mac } { Mac.set(obj, Mac.sel(sel), arg) }
+priv fn flag(obj: u64, sel: std.ffi.CStr) -> bool needs { Mac } { Mac.flag(obj, Mac.sel(sel)) != 0 }
+priv fn set_flag(obj: u64, sel: std.ffi.CStr, arg: bool) needs { Mac } {
+    Mac.set_flag(obj, Mac.sel(sel), if arg { 1u8 } else { 0u8 })
+}
+priv fn alloc(cls: std.ffi.CStr) -> u64 needs { Mac } { get(Mac.cls(cls), c"alloc") }
+priv fn ns(value: std.ffi.CStr) -> u64 needs { Mac } {
+    Mac.string(Mac.cls(c"NSString"), Mac.sel(c"stringWithUTF8String:"), value)
+}
+priv fn string(bytes: [u8]) -> u64 needs { Mac } {
+    let s = Mac.text(alloc(c"NSString"), Mac.sel(c"initWithBytes:length:encoding:"), bytes, bytes.len(), 4)
+    get(s, c"autorelease")
+}
+priv fn frame(obj: u64) -> Rect needs { Mac } { Mac.frame(obj, Mac.sel(c"frame")) }

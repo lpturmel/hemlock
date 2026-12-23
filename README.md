@@ -2,6 +2,14 @@
 
 Hemlock is a native UI library for Blood. Its core works on borrowed slices, accepts coordinates in points or pixels, and can be linked into a host as a static library. The same Blood functions serve both standalone programs and the C interface.
 
+## Native macOS
+
+[Hemlock Native](native/README.md) owns the AppKit event pump, menus, window lifetime, drag and drop, clipboard and Metal presentation. Hemlock Ink uses CoreText and CoreGraphics directly from Blood. It draws into a premultiplied BGRA surface owned by the host. A shared Metal buffer carries pixels to the drawable with a blit. CPU work includes layout, glyph masks and compositing. This backend does not use an external widget toolkit.
+
+Use `hemlock.Elements` to route events from `hemlock.native.poll`. Create a canvas with `hemlock.ink.begin` after a window resize or application invalidation. Paint in logical points, call `canvas.end()`, then present. The window owns its backing memory. Close the canvas before resizing or closing the window. The [native guide](native/README.md) includes a 60-frame example.
+
+The image cache accepts file and type icons as well as bounded thumbnails. Run `Cache.serve` on a worker, poll for completed images on the UI thread and call `stop` before joining. Release the cache after all workers return.
+
 ## Try it
 
 [Hemlock Desktop](desktop/README.md) builds native windows, searchable lists and keyboard navigation in Blood. Swatches lets you scroll through 16,777,216 colors or jump to a hex prefix. It computes only the colors it needs to show.

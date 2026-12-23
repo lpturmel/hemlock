@@ -1,0 +1,85 @@
+namespace hemlock.ink
+
+fn face(size: f32, weight: u32) -> u64 needs { Graphics } {
+    let cls = Draw.font_class()
+    if weight == 0 {
+        let name = string("Menlo")
+        let mono = Draw.named_font(cls, name, size.to_f64())
+        Images.release(name)
+        if mono != 0 { return mono }
+    }
+    let trait = if weight >= 700 { 0.4 } else if weight >= 600 { 0.3 } else { 0.0 }
+    Draw.font(cls, size.to_f64(), trait)
+}
+
+fn shape(label: str, font: u64) -> u64 needs { Graphics } {
+    let keys = [load(Draw.font_key()), load(Draw.fg_key())]
+    let values = [font, load(Images.yes())]
+    let dict = Images.dictionary(0, keys, values, 2, 0, 0)
+    let name = string(label)
+    let attributed = Draw.attributed(0, name, dict)
+    Images.release(dict)
+    Images.release(name)
+    let line = Draw.line(attributed)
+    Images.release(attributed)
+    line
+}
+
+/// Measure a single line using the same font and shaping as text().
+pub fn Canvas.measure(c: Canvas, label: str, size: f32, weight: u32) -> f32 needs { Graphics } {
+    if label.len() == 0 || size <= 0.0 || c.ctx == 0 { return 0.0 }
+    let line = shape(label, face(size, weight))
+    let width = Draw.measure(line, 0, 0, 0)
+    Images.release(line)
+    width.to_f32()
+}
+
+/// Single-line text, vertically centered. A zero weight selects Menlo.
+pub fn Canvas.text(c: Canvas, label: str, x: f32, center_y: f32, max_width: f32, size: f32, weight: u32, color: u32) needs { Graphics } {
+    if label.len() == 0 || size <= 0.0 || max_width <= 0.0 || color & 255 == 0 { return }
+    let font = face(size, weight)
+    let line = shape(label, font)
+    let width = Draw.measure(line, 0, 0, 0)
+    if width > max_width.to_f64() {
+        let ellipsis = shape("…", font)
+        let trimmed = Draw.truncate(line, max_width.to_f64(), 1, ellipsis)
+        Images.release(ellipsis)
+        Images.release(line)
+        if trimmed == 0 { return }
+        line = trimmed
+    }
+    // The default line box follows the golden ratio. Odd heights have
+    // their visual center one half-point above the integral row center.
+    let line_height = (size.to_f64() * 1.61803398875).round()
+    let baseline = center_y.to_f64() - (line_height.to_u64() & 1).to_f64() * 0.5
+        + 0.5 * (Draw.ascent(font) - Draw.descent(font))
+    if c.draw_glyphs(line, x.to_f64(), baseline, size.to_f64(), color) {
+        Images.release(line)
+        return
+    }
+    Draw.save(c.ctx)
+    c.color(color, false)
+    Draw.smooth(c.ctx, c.smoothing)
+    Draw.translate(c.ctx, x.to_f64(), (baseline * c.scale).floor() / c.scale)
+    Draw.scale(c.ctx, 1.0, -1.0)
+    Draw.text_pos(c.ctx, 0.0, 0.0)
+    Draw.draw_line(line, c.ctx)
+    Draw.restore(c.ctx)
+    Images.release(line)
+}
+
+test "native shape and paint into BGRA" {
+    provide { Graphics } {
+        let c = begin(0, 320, 64, 1280, 2.0)
+        c.clear()
+        c.fill(4.0, 2.0, 20.0, 20.0, 3.0, 0x101010ff)
+        c.border(4.0, 2.0, 20.0, 20.0, 3.0, 1.0, 0xffffff80)
+        c.clip(0.0, 0.0, 145.0, 24.0)
+        c.text("Haven 🙂", 32.0, 12.0, 70.0, 13.0, 400, 0xfffffffa)
+        c.restore()
+        let w = c.measure("Haven", 13.0, 400)
+        assert w > 30.0 && w < 44.0
+        assert c.measure("Haven", 12.0, 0) > 31.0
+        c.end()
+    }
+}

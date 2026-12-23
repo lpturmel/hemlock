@@ -1,0 +1,59 @@
+namespace hemlock.native
+
+priv fn askable(win: Window) -> bool {
+    win.id != 0 && !win.capture
+}
+
+/// Ask for explicit user consent in the foreground. Return and Escape cancel.
+/// Capture windows and closed windows cannot present a modal request.
+pub fn confirm(win: Window, title: str, detail: str, action: str) -> bool needs { Mac } {
+    if !askable(win) || !flag(application(), c"isActive") || !visible(win) { return false }
+    let dialog = get(Mac.cls(c"NSAlert"), c"new")
+    defer send(dialog, c"release")
+    set(dialog, c"setMessageText:", ns_text(title))
+    set(dialog, c"setInformativeText:", ns_text(detail))
+    let _ = Mac.one(dialog, Mac.sel(c"addButtonWithTitle:"), ns(c"Cancel"))
+    let _ = Mac.one(dialog, Mac.sel(c"addButtonWithTitle:"), ns_text(action))
+    get(dialog, c"runModal") == 1001
+}
+
+priv fn folder_type() -> u64 needs { Mac } {
+    Mac.one(Mac.cls(c"UTType"), Mac.sel(c"typeWithIdentifier:"), ns(c"public.folder"))
+}
+
+/// Current preferred handler for public.folder. An empty ID means unknown.
+pub fn folder_viewer() -> str needs { Mac } {
+    let kind = folder_type()
+    if kind == 0 { return "" }
+    let workspace = get(Mac.cls(c"NSWorkspace"), c"sharedWorkspace")
+    let url = Mac.one(workspace, Mac.sel(c"URLForApplicationToOpenContentType:"), kind)
+    if url == 0 { return "" }
+    let bundle = Mac.one(Mac.cls(c"NSBundle"), Mac.sel(c"bundleWithURL:"), url)
+    string_value(get(bundle, c"bundleIdentifier"))
+}
+
+/// Offer the running bundle or Finder as the user's folder handler. A true
+/// result means the request was submitted. macOS may ask separately and can
+/// still deny the change. Query folder_viewer() later to learn its decision.
+pub fn request_folder_viewer(win: Window, restore_finder: bool) -> bool needs { Mac } {
+    if !askable(win) { return false }
+    let bundle = get(Mac.cls(c"NSBundle"), c"mainBundle")
+    let kind = folder_type()
+    if kind == 0 || get(bundle, c"bundleIdentifier") == 0 { return false }
+    let workspace = get(Mac.cls(c"NSWorkspace"), c"sharedWorkspace")
+    let url = if restore_finder {
+        Mac.one(workspace, Mac.sel(c"URLForApplicationWithBundleIdentifier:"), ns(c"com.apple.finder"))
+    } else {
+        get(bundle, c"bundleURL")
+    }
+    if url == 0 { return false }
+    let name = if restore_finder { "Finder" }
+        else { string_value(Mac.one(bundle, Mac.sel(c"objectForInfoDictionaryKey:"), ns(c"CFBundleName"))) }
+    if name.is_empty() { return false }
+    if !confirm(win, "Open folders with ${name} by default?",
+        "This changes the default folder viewer for your macOS account. You can choose another app later.",
+        "Use ${name}") { return false }
+    let selector = Mac.sel(c"setDefaultApplicationAtURL:toOpenContentType:completionHandler:")
+    Mac.set_handler(workspace, selector, url, kind, 0)
+    true
+}
