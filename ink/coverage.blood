@@ -3,13 +3,26 @@ namespace hemlock.ink
 // Preserve sub-byte coverage through blending. A token stores four samples
 // summed together (10 bits) and one to four consecutive pixels (2 bits).
 // Encoding uses two digits of 0-9, A-Z, a-z, -, _ per run after a leading !.
-fn base64_digit(b: u8) -> u32 {
+priv fn base64_digit(b: u8) -> u32 {
     if b >= 48 && b <= 57 { return (b - 48).to_u32() }
     if b >= 65 && b <= 90 { return (b - 55).to_u32() }
     if b >= 97 && b <= 122 { return (b - 61).to_u32() }
     if b == 45 { return 62 }
     if b == 95 { return 63 }
     64
+}
+
+// Transparent padding often spans many rows of an icon. A leading ~
+// extends just that run to 5..68 pixels. Zero length marks bad input.
+fn mask_run(prefix: u8, suffix: u8) -> (u32,u32) {
+    let lo = base64_digit(suffix)
+    if lo >= 64 { return (0,0) }
+    if prefix == 126 { return (5 + lo,0) }
+    let hi = base64_digit(prefix)
+    let word = hi * 64 + lo
+    let value = word & 1023
+    if hi >= 64 || value > 1020 { return (0,0) }
+    ((word >> 10) + 1,value)
 }
 
 @derive(Copy)
@@ -76,12 +89,10 @@ fn Canvas.packed_mask(c: Canvas, data: str, x: f32, y: f32, size: u32, color: u3
             while k < n {
                 while span <= base + k {
                     if next + 1 >= data.len() { return }
-                    let hi = base64_digit(data.byte(next))
-                    let lo = base64_digit(data.byte(next + 1))
-                    let word = hi * 64 + lo
-                    coverage = word & 1023
-                    if hi >= 64 || lo >= 64 || coverage > 1020 { return }
-                    span += (word >> 10).to_u64() + 1
+                    let (length,value) = mask_run(data.byte(next),data.byte(next + 1))
+                    if length == 0 { return }
+                    coverage = value
+                    span += length.to_u64()
                     next += 2
                 }
                 row[k] = fg.composite(row[k], coverage)
@@ -103,6 +114,25 @@ test "packed four-sample masks preserve fractional coverage and clipping" {
         c.restore()
         assert c.pixel(0, 0) == 0 && c.pixel(1, 0) == 0xffffffff
         assert c.pixel(1, 1) == 0xffffffff && c.pixel(1, 2) == 0
+        c.end()
+    }
+}
+
+test "extended transparent runs preserve clipped coverage and reject bad digits" {
+    provide { Graphics } {
+        assert mask_run(126,48) == (5u32,0u32)
+        assert mask_run(126,95) == (68u32,0u32)
+        assert mask_run(126,126) == (0u32,0u32)
+        assert mask_run(95,95) == (0u32,0u32)
+        assert mask_run(0,48) == (0u32,0u32)
+        let c = begin(0,9,9,36,1.0)
+        c.clear()
+        c.clip(3.0,7.0,4.0,2.0)
+        // 68 transparent pixels, 4 solid, 5 transparent, 4 solid.
+        c.mask("!~__y~0_y",0.0,0.0,9,0xffffffff)
+        c.restore()
+        assert c.pixel(4,7)==0 && c.pixel(5,7)==0xffffffff
+        assert c.pixel(4,8)==0 && c.pixel(6,8)==0xffffffff && c.pixel(7,8)==0
         c.end()
     }
 }

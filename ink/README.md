@@ -19,6 +19,10 @@ Ink records frames in Blood and dispatches [Metal Shading Language source](shade
 - The shared allocation reserves 104 KiB for the header, filter table and 3,584 lookup slots. Coverage and text replay records grow from the front. Commands grow from the end. Replacing a lookup entry never invalidates another command in the same frame. Changing scale invalidates cached coverage. Each window can use its own scale and atlas.
 - `hemlock.ink.begin` and `hemlock.native.open` are explicit bitmap APIs. Use these for CPU image generation or for an independent reference in a regression test.
 
+## Packed icon masks
+
+After the leading `!`, read pairs of digits from `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_`. In a regular pair the high two bits store the run length minus one. The remaining ten bits store the sum of four coverage samples, from 0 to 1020. A `~` followed by one digit encodes a transparent run of five plus the digit value, up to 68 pixels. Runs continue across scanlines. Existing masks keep their original representation. Both the software renderer and the Metal atlas decode the same stream.
+
 ## Prefetching icons
 
 While preparing the first frame, call `cache.prefetch_type(kind, size, scale)` for file types, `cache.prefetch_icon(path, size, scale)` for path-specific icons or `cache.prefetch_image(path, side, scale)` for thumbnails. These calls use the same worker and keys as painting. `hemlock.native.display_scale(display)` supplies an initial hint. A window on a different scale requests the right resolution during drawing.

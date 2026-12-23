@@ -10,6 +10,7 @@ fn scene(c:hemlock.ink.Canvas, image:hemlock.ink.Image, step:u64) needs { hemloc
     c.panel(12.0,63.0,9.0,9.0,4.5,0xff3423ff,0)
     c.panel(11.0,91.0,19.0,17.0,8.5,0xffffff0d,0xffffffb8)
     c.mask("!_y",23.0,15.0,2,0xffffffb8)
+    c.mask("!~__y~0_y",35.0,18.0,9,0x80a4ffee)
     c.mask("8020ff00",24.0,27.0,2,0x1234ffff)
     c.clip(13.0,20.0,330.0,179.0)
     c.text("Documents",17.0,28.0,95.0,13.0,400,0xececf1ff)

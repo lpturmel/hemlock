@@ -131,12 +131,18 @@ test "mask storage preserves ten-bit coverage and odd final pixels" {
         let c = begin_gpu(d,524288,24,24,1.0)
         c.mask("0102ff0405060708ab",0.0,0.0,3,0xffffffff)
         c.mask("!Fy",8.0,0.0,1,0xffffffff)
+        c.mask("!~__y~0_y",10.0,0.0,9,0xffffffff)
         c.end()
         assert c.gpu_ok()
-        assert word(d,3).to_u64()==ATLAS+6
+        assert word(d,3).to_u64()==ATLAS+6+41
         assert word(d,ATLAS)==0x00020001
         assert word(d,ATLAS+4)==0xab
         assert word(d,ATLAS+5)==1020
+        let start = ATLAS+6
+        for i in 0..81 {
+            let value = (word(d,start+i/2)>>((i%2)*16).to_u32())&65535
+            assert value == if (i>=68 && i<72) || i>=77 { 1020u32 } else { 0u32 }
+        }
     }
 }
 
