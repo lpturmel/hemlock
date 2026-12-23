@@ -1,1 +1,1 @@
-Workspace { members: ["core", "desktop", "examples/index"] }
+Workspace { members: ["core", "native", "ink", "desktop", "examples/index"] }

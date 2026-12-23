@@ -1,0 +1,122 @@
+namespace hemlock.ink
+
+@derive(Copy)
+struct Clip {
+    left: i64
+    top: i64
+    right: i64
+    bottom: i64
+}
+
+fn Canvas.clip_pixels(c: Canvas) -> Clip needs { Graphics } {
+    let box = Draw.clip_box(c.ctx)
+    let s = c.scale
+    Clip {
+        left: std.num.max((box.x * s).round().to_i64(), 0)
+        top: std.num.max((box.y * s).round().to_i64(), 0)
+        right: std.num.min(((box.x + box.w) * s).round().to_i64(), (c.width * s).round().to_i64())
+        bottom: std.num.min(((box.y + box.h) * s).round().to_i64(), (c.height * s).round().to_i64())
+    }
+}
+
+fn Canvas.address(c: Canvas, x: i64, y: i64) -> u64 {
+    c.data + c.stride * y.to_u64() + x.to_u64() * 4
+}
+
+fn digit(b: u8) -> u32 {
+    if b >= 48 && b <= 57 { return (b - 48).to_u32() }
+    let lower = b | 32
+    if lower >= 97 && lower <= 102 { return (lower - 87).to_u32() }
+    0
+}
+
+// One pass of source-alpha RGB and additive alpha, the Metal compositing state.
+fn blend(dst: u32, color: u32, coverage: u32) -> u32 {
+    let alpha = (coverage * (color & 255) + 127) / 255
+    if alpha == 0 { return dst }
+    if alpha == 255 { return (color >> 8) | 0xff000000 }
+    let inv = 255u32 - alpha
+    let a = std.num.min(((dst >> 24) + alpha), 255)
+    let r = (((dst >> 16) & 255) * inv + (color >> 24) * alpha + 127) / 255
+    let g = (((dst >> 8) & 255) * inv + ((color >> 16) & 255) * alpha + 127) / 255
+    let b = ((dst & 255) * inv + ((color >> 8) & 255) * alpha + 127) / 255
+    (a << 24) | (r << 16) | (g << 8) | b
+}
+
+/// Draw square, hexadecimal alpha masks at native pixel resolution.
+/// Positions are in points. The source and destination extent is size pixels.
+/// Ill-sized buffers draw nothing. Non-hexadecimal nibbles decode as zero.
+pub fn Canvas.mask(c: Canvas, hex: str, x: f32, y: f32, size: u32, color: u32) needs { Graphics } {
+    if size == 0 || size > 8192 || hex.len() != size.to_u64() * size.to_u64() * 2 { return }
+    let clip = c.clip_pixels()
+    let ox = (x.to_f64() * c.scale).round().to_i64()
+    let oy = (y.to_f64() * c.scale).round().to_i64()
+    let left = std.num.max(ox, clip.left)
+    let right = std.num.min((ox + size.to_i64()), clip.right)
+    let bottom = std.num.min((oy + size.to_i64()), clip.bottom)
+    if left >= right { return }
+    let row = [0u32; 128]
+    let j = std.num.max(oy, clip.top)
+    while j < bottom {
+        let i = left
+        while i < right {
+            let n = std.num.min(right - i, 128).to_u64()
+            let addr = c.address(i, j)
+            let _ = Draw.read_row(mut row, addr, n * 4)
+            let index = ((j - oy).to_u64() * size.to_u64() + (i - ox).to_u64()) * 2
+            let k = 0u64
+            while k < n {
+                let alpha = digit(hex.byte(index)) * 16 + digit(hex.byte(index + 1))
+                row[k] = c.cover(row[k], color, alpha)
+                index += 2
+                k += 1
+            }
+            let _ = Draw.write_row(addr, row, n * 4)
+            i += n.to_i64()
+        }
+        j += 1
+    }
+}
+
+fn Canvas.pixel(c: Canvas, x: i64, y: i64) -> u32 needs { Graphics } {
+    assert x >= 0 && x < (c.width * c.scale).to_i64() && y >= 0 && y < (c.height * c.scale).to_i64()
+    let p = [0u32]
+    let _ = Draw.read_row(mut p, c.address(x, y), 4)
+    p[0]
+}
+
+test "premultiplied BGRA and physical masks honor clip and scale" {
+    provide { Graphics } {
+        let c = begin(0, 8, 8, 32, 2.0)
+        c.clear()
+        c.fill(0.0, 0.0, 1.0, 1.0, 0.0, 0xf01022ff)
+        assert c.pixel(0, 0) == 0xfff01022
+        assert c.pixel(1, 2) == 0
+        c.clip(1.5, 0.0, 2.0, 1.0)
+        c.mask("ffff80ff", 1.0, 0.5, 2, 0x0123abff)
+        c.restore()
+        assert c.pixel(2, 1) == 0 && c.pixel(3, 1) == 0xff0123ab
+        assert c.pixel(3, 2) == 0
+        c.mask("0080ff00", -0.5, 1.5, 2, 0xff0000ff)
+        assert c.pixel(0, 3) == 0x80800000
+        c.end()
+    }
+}
+
+fn Canvas.cover(c: Canvas, dst: u32, color: u32, coverage: u32) -> u32 {
+    if color & 255 == 255 { return blend(dst, color, coverage) }
+    let opacity = (color & 255).to_f32() / 255.0
+    if c.percent_alpha { opacity = (opacity * 100.0).round() / 100.0 }
+    blend_f(dst, color, opacity * coverage.to_f32() / 255.0)
+}
+
+fn blend_f(dst: u32, color: u32, alpha: f32) -> u32 {
+    if alpha <= 0.0 { return dst }
+    if alpha >= 1.0 { return (color >> 8) | 0xff000000 }
+    let inv = 1.0f32 - alpha
+    let a = std.num.min((dst >> 24) + (alpha * 255.0).round_ties_even().to_u32(), 255)
+    let r = (((dst >> 16) & 255).to_f32() * inv + (color >> 24).to_f32() * alpha).round_ties_even().to_u32()
+    let g = (((dst >> 8) & 255).to_f32() * inv + ((color >> 16) & 255).to_f32() * alpha).round_ties_even().to_u32()
+    let b = ((dst & 255).to_f32() * inv + ((color >> 8) & 255).to_f32() * alpha).round_ties_even().to_u32()
+    (a << 24) | (r << 16) | (g << 8) | b
+}

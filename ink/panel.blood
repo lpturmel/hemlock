@@ -1,0 +1,167 @@
+namespace hemlock.ink
+
+// Panels use straight colors until both the one-point stroke and fill have
+// been combined. Apply shape coverage once. Two independent antialiased paths
+// leave a dark seam where the outside corner crosses a translucent border.
+@derive(Copy)
+priv struct Paint {
+    r: f32
+    g: f32
+    b: f32
+    a: f32
+}
+
+priv fn paint_of(color: u32, percent: bool) -> Paint {
+    let opacity = (color & 255).to_f32() / 255.0
+    if percent { opacity = (opacity * 100.0).round() / 100.0 }
+    Paint {
+        r:(color >> 24).to_f32()
+        g:((color >> 16) & 255).to_f32()
+        b:((color >> 8) & 255).to_f32()
+        a:opacity
+    }
+}
+
+priv fn byte_of(x: f32) -> u32 {
+    x.round_ties_even().to_u32()
+}
+
+priv fn Paint.packed(p: Paint) -> u32 {
+    (byte_of(p.r) << 24) | (byte_of(p.g) << 16) | (byte_of(p.b) << 8) | byte_of(p.a * 255.0)
+}
+
+priv fn Paint.mix(a: Paint, b: Paint, t: f32) -> Paint {
+    if t >= 1.0 { return b }
+    if t <= 0.0 { return a }
+    Paint {
+        r:a.r + (b.r - a.r) * t
+        g:a.g + (b.g - a.g) * t
+        b:a.b + (b.b - a.b) * t
+        a:a.a + (b.a - a.a) * t
+    }
+}
+
+priv fn Paint.stroke(p: Paint, edge: Paint) -> Paint {
+    if edge.a <= 0.0 { return p }
+    let a = edge.a + p.a * (1.0 - edge.a)
+    let out = p.mix(edge, edge.a / a)
+    out.a = a
+    out
+}
+
+// The shared buffer is BGRA8 on little-endian Apple silicon. Colors use
+// source-alpha interpolation with saturating additive alpha in the buffer.
+priv fn Paint.apply(p: Paint, dst: u32, coverage: f32) -> u32 {
+    let a = p.a * coverage
+    if a <= 0.0 { return dst }
+    let back = 1.0f32 - a
+    let r = byte_of(p.r * a + ((dst >> 16) & 255).to_f32() * back)
+    let g = byte_of(p.g * a + ((dst >> 8) & 255).to_f32() * back)
+    let b = byte_of(p.b * a + (dst & 255).to_f32() * back)
+    let alpha = std.num.min(255u32, (dst >> 24) + byte_of(255.0 * a))
+    (alpha << 24) | (r << 16) | (g << 8) | b
+}
+
+@derive(Copy)
+priv struct Panel {
+    fill: Paint
+    stroke: Paint
+    radius: f32
+    thickness: f32
+}
+
+priv fn Panel.compose(panel: Panel, x: f32, y: f32, dst: u32) -> u32 {
+    let dx = panel.radius - x
+    let dy = panel.radius - y
+    let depth = if dx > 0.0 && dy > 0.0 { panel.radius - (dx * dx + dy * dy).sqrt() }
+        else { std.num.min(x, y) }
+    if depth <= -0.5 { return dst }
+    let coverage = std.num.min(depth + 0.5, 1.0)
+    let paint = panel.fill.mix(panel.stroke, panel.thickness + 0.5 - depth)
+    paint.apply(dst, coverage)
+}
+
+// Work in physical pixel space, clipped to valid rows before accessing the
+// mapped buffer. Only corner tiles need per-pixel distance calculations.
+priv fn Panel.corner(panel: Panel, c: Canvas, clip: Clip, ox: i64, oy: i64,
+    side: i64, right: bool, bottom: bool) needs { Graphics } {
+    let left = std.num.max(clip.left, ox)
+    let end = std.num.min(clip.right, ox + side)
+    if end <= left { return }
+    let limit = std.num.min(clip.bottom, oy + side)
+    let y = std.num.max(clip.top, oy)
+    let row = [0u32; 128]
+    while y < limit {
+        let py = (if bottom { oy + side - 1 - y } else { y - oy }).to_f32() + 0.5
+        let x = left
+        while x < end {
+            let n = std.num.min(128i64, end - x).to_u64()
+            let addr = c.address(x, y)
+            let _ = Draw.read_row(mut row, addr, n * 4)
+            let i = 0u64
+            while i < n {
+                let col = x + i.to_i64()
+                let px = (if right { ox + side - 1 - col } else { col - ox }).to_f32() + 0.5
+                row[i] = panel.compose(px, py, row[i])
+                i += 1
+            }
+            let _ = Draw.write_row(addr, row, n * 4)
+            x += n.to_i64()
+        }
+        y += 1
+    }
+}
+
+priv fn Canvas.band(c: Canvas, x: i64, y: i64, w: i64, h: i64) needs { Graphics } {
+    if w < 1 || h < 1 { return }
+    Draw.fill(c.ctx, Rect {
+        x:x.to_f64() / c.scale, y:y.to_f64() / c.scale
+        w:w.to_f64() / c.scale, h:h.to_f64() / c.scale
+    })
+}
+
+/// Paint a rounded panel with a one-point inside border using RRGGBBAA
+/// colors. Pass zero as border for fill only. Coordinates are in points.
+pub fn Canvas.panel(c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, bg: u32, border: u32) needs { Graphics } {
+    if w <= 0.0 || h <= 0.0 || ((bg | border) & 255) == 0 { return }
+    let left = (x.to_f64() * c.scale).round().to_i64()
+    let top = (y.to_f64() * c.scale).round().to_i64()
+    let right = ((x+w).to_f64() * c.scale).round().to_i64()
+    let bottom = ((y+h).to_f64() * c.scale).round().to_i64()
+    let width = right - left
+    let height = bottom - top
+    let short = std.num.min(width, height)
+    if short < 1 { return }
+    let clip = c.clip_pixels()
+    if left >= clip.right || top >= clip.bottom || right <= clip.left || bottom <= clip.top { return }
+    let fill = paint_of(bg, c.percent_alpha)
+    let stroke = fill.stroke(paint_of(border, c.percent_alpha))
+    let thickness = if (border & 255) == 0 { 0i64 } else { c.scale.round().to_i64() }
+    let r = std.num.min(std.num.max(radius * c.scale.to_f32(), 0.0f32), short.to_f32() * 0.5)
+    let n = std.num.min(std.num.max(thickness, r.ceil().to_i64()), short / 2)
+    if short <= thickness * 2 {
+        c.color(stroke.packed(), false)
+        c.band(left, top, width, height)
+        return
+    }
+    if fill.a > 0.0 {
+        c.color(bg, false)
+        c.band(left + thickness, top + n, width - thickness * 2, height - n * 2)
+        c.band(left + n, top + thickness, width - n * 2, n - thickness)
+        c.band(left + n, bottom - n, width - n * 2, n - thickness)
+    }
+    if thickness != 0 {
+        c.color(stroke.packed(), false)
+        c.band(left, top + n, thickness, height - n * 2)
+        c.band(right - thickness, top + n, thickness, height - n * 2)
+        c.band(left + n, top, width - n * 2, thickness)
+        c.band(left + n, bottom - thickness, width - n * 2, thickness)
+    }
+    if n > 0 {
+        let p = Panel { fill, stroke, radius:r, thickness:thickness.to_f32() }
+        p.corner(c, clip, left, top, n, false, false)
+        p.corner(c, clip, right - n, top, n, true, false)
+        p.corner(c, clip, left, bottom - n, n, false, true)
+        p.corner(c, clip, right - n, bottom - n, n, true, true)
+    }
+}

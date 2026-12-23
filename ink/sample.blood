@@ -1,0 +1,78 @@
+namespace hemlock.ink
+
+// Display native file icons with bilinear minification. Sample straight
+// channels even though the source data uses premultiplied RGBA.
+fn straight(p: u32) -> u32 {
+    let a = p >> 24
+    if a == 255 || a == 0 { return p.swap_bytes() }
+    let r = std.num.min(((p & 255) * 255 + (a / 2)) / a, 255)
+    let g = std.num.min((((p >> 8) & 255) * 255 + (a / 2)) / a, 255)
+    let b = std.num.min((((p >> 16) & 255) * 255 + (a / 2)) / a, 255)
+    (r << 24) | (g << 16) | (b << 8) | a
+}
+
+fn mix4(a: u32, b: u32, c: u32, d: u32, x: u32, y: u32, shift: u32) -> u32 {
+    let l = (((a >> shift) & 255) * (256 - x) + ((b >> shift) & 255) * x)
+    let r = (((c >> shift) & 255) * (256 - x) + ((d >> shift) & 255) * x)
+    (l * (256 - y) + r * y + 32768) >> 16
+}
+
+fn filtered(a: u32, b: u32, c: u32, d: u32, x: u32, y: u32) -> u32 {
+    if a == b && a == c && a == d { return straight(a) }
+    let u = straight(a)
+    let v = straight(b)
+    let s = straight(c)
+    let t = straight(d)
+    let red = mix4(u, v, s, t, x, y, 24)
+    let green = mix4(u, v, s, t, x, y, 16)
+    let blue = mix4(u, v, s, t, x, y, 8)
+    let alpha = mix4(u, v, s, t, x, y, 0)
+    (red << 24) | (green << 16) | (blue << 8) | alpha
+}
+
+fn sample_index(offset: i64, size: i64, source: u64) -> u64 {
+    let norm = ((offset * 2 + 1).to_u64() * source * 128 + size.to_u64() / 2) / size.to_u64()
+    if norm < 128 { 0 } else { std.num.min(norm - 128, (source - 1) << 8) }
+}
+
+fn Canvas.sample(c: Canvas, image: Image, x: f64, y: f64, w: f64, h: f64) needs { Graphics } {
+    let px = (x * c.scale).round().to_i64()
+    let py = (y * c.scale).round().to_i64()
+    let width = (w * c.scale).round().to_i64()
+    let height = (h * c.scale).round().to_i64()
+    let clip = c.clip_pixels()
+    let l = std.num.max(px, clip.left)
+    let r = std.num.min(px + width, clip.right)
+    let t = std.num.max(py, clip.top)
+    let b = std.num.min(py + height, clip.bottom)
+    if l >= r || t >= b { return }
+    let first = [0u32; 1024]
+    let second = [0u32; 1024]
+    let out = [0u32; 128]
+    let j = t
+    while j < b {
+        let v = sample_index(j - py, height, image.height)
+        let sy = v >> 8
+        let below = std.num.min(sy + 1, image.height - 1)
+        let _ = Draw.read_row(mut first, image.pixels + sy * image.stride, image.width * 4)
+        let _ = Draw.read_row(mut second, image.pixels + below * image.stride, image.width * 4)
+        let i = l
+        while i < r {
+            let n = std.num.min(r - i, 128).to_u64()
+            let addr = c.address(i, j)
+            let _ = Draw.read_row(mut out, addr, n * 4)
+            let k = 0u64
+            while k < n {
+                let u = sample_index(i + k.to_i64() - px, width, image.width)
+                let sx = u >> 8
+                let next = std.num.min(sx + 1, image.width - 1)
+                let color = filtered(first[sx], first[next], second[sx], second[next], (u & 255).to_u32(), (v & 255).to_u32())
+                out[k] = blend(out[k], color, 255)
+                k += 1
+            }
+            let _ = Draw.write_row(addr, out, n * 4)
+            i += n.to_i64()
+        }
+        j += 1
+    }
+}

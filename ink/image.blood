@@ -1,0 +1,153 @@
+namespace hemlock.ink
+
+/// Retained immutable CGImage suitable for a background loader.
+/// Pass it by borrow to paint(). The caller owns one release().
+pub struct Image {
+    priv handle: u64 = 0
+    priv pixels: u64 = 0
+    priv stride: u64 = 0
+    pub width: u64 = 0
+    pub height: u64 = 0
+}
+
+fn icon_storage(cg: u64) -> Image needs { Images } {
+    if cg == 0 { return Image {} }
+    let width = Images.image_width(cg)
+    let height = Images.image_height(cg)
+    let stride = Images.image_stride(cg)
+    if Images.format(cg) == 1 && Images.bits(cg) == 32 && width > 0 && width <= 1024 && height > 0 && height <= 1024 && stride >= width * 4 {
+        let provider = Images.provider(cg)
+        if provider != 0 {
+            let data = Images.copy_data(provider)
+            if data != 0 {
+                let bytes = Images.bytes(data)
+                if bytes != 0 && Images.nbytes(data) / stride >= height {
+                    return Image { handle: data, pixels: bytes, stride: stride, width: width, height: height }
+                }
+                Images.release(data)
+            }
+        }
+    }
+    image_from_handle(Images.retain(cg))
+}
+
+fn Image.retain(img: Image) -> Image needs { Images } {
+    if img.handle == 0 { return Image {} }
+    Image { handle: Images.retain(img.handle), pixels: img.pixels, stride: img.stride, width: img.width, height: img.height }
+}
+
+fn image_from_handle(cg: u64) -> Image needs { Images } {
+    if cg == 0 { return Image {} }
+    Image { handle: cg, width: Images.image_width(cg), height: Images.image_height(cg) }
+}
+
+pub fn Image.valid(image: Image) -> bool { image.handle != 0 }
+
+pub fn Image.release(move image: Image) needs { Images } {
+    if image.valid() { Images.release(image.handle) }
+}
+
+fn load_icon(name: str, size: f32, by_type: bool) -> Image needs { Images } {
+    if name.is_empty() || size <= 0.0 { return Image {} }
+    let pool = Images.pool()
+    let workspace = Images.workspace(Images.workspace_class())
+    let value = string(name)
+    let icon = if by_type {
+        Images.type_icon(workspace, value)
+    } else {
+        Images.file_icon(workspace, value)
+    }
+    Images.release(value)
+    let pixels = if size <= 20.0 { 64.0 } else if size <= 128.0 { 256.0 } else { 1024.0 }
+    let bounds = Rect { x: 0.0, y: 0.0, w: pixels, h: pixels }
+    let cg = if icon.is_null() { 0u64 } else { Images.cg_image(icon, mut bounds, 0, 0) }
+    let image = icon_storage(cg)
+    Images.pop(pool)
+    move image
+}
+
+/// Ask Launch Services for the icon of a file or directory, in points.
+pub fn file_icon(path: str, size: f32) -> Image needs { Images } {
+    load_icon(path, size, false)
+}
+
+/// Generic icon for an extension or uniform type identifier.
+pub fn type_icon(kind: str, size: f32) -> Image needs { Images } {
+    load_icon(kind, size, true)
+}
+
+/// Decode and rotate at most max_px on the longest side, using ImageIO.
+pub fn thumbnail(path: str, max_px: u32) -> Image needs { Images } {
+    if path.is_empty() || max_px == 0 || max_px > 16384 { return Image {} }
+    let url = Images.url(0, path, false)
+    if url == 0 { return Image {} }
+    let src = Images.image_source(url, 0)
+    Images.release(url)
+    if src == 0 { return Image {} }
+    let limit = Images.number(0, 4, [max_px.to_i64()])
+    let yes = load(Images.yes())
+    let keys = [load(Images.thumb_always()), load(Images.thumb_rotate()), load(Images.thumb_size())]
+    let options = Images.dictionary(0, keys, [yes, yes, limit], 3, 0, 0)
+    let cg = Images.thumbnail(src, 0, options)
+    Images.release(options)
+    Images.release(limit)
+    Images.release(src)
+    image_from_handle(cg)
+}
+
+/// Draw an immutable image, preserving aspect ratio and centering in the box.
+pub fn Canvas.paint(c: Canvas, image: Image, x: f32, y: f32, w: f32, h: f32) needs { Graphics } {
+    if !image.valid() || w <= 0.0 || h <= 0.0 || image.width == 0 || image.height == 0 { return }
+    let sx = w.to_f64() / image.width.to_f64()
+    let sy = h.to_f64() / image.height.to_f64()
+    let s = if sx < sy { sx } else { sy }
+    let width = s * image.width.to_f64()
+    let height = s * image.height.to_f64()
+    let left = x.to_f64() + (w.to_f64() - width) / 2.0
+    let bottom = y.to_f64() + (h.to_f64() + height) / 2.0
+    if image.pixels != 0 {
+        c.sample(image, left, bottom - height, width, height)
+        return
+    }
+    Draw.save(c.ctx)
+    Draw.translate(c.ctx, left, bottom)
+    Draw.scale(c.ctx, 1.0, -1.0)
+    Draw.interpolate(c.ctx, 2)
+    Draw.draw_image(c.ctx, Rect { x: 0.0, y: 0.0, w: width, h: height }, image.handle)
+    Draw.restore(c.ctx)
+}
+
+/// Synchronous convenience wrappers. On interactive paths load images
+/// on a worker and use paint() with the retained result.
+pub fn Canvas.icon(c: Canvas, path: str, x: f32, y: f32, size: f32) needs { Graphics } {
+    let img = file_icon(path, size)
+    c.paint(img, x, y, size, size)
+    img.release()
+}
+
+pub fn Canvas.type_icon(c: Canvas, kind: str, x: f32, y: f32, size: f32) needs { Graphics } {
+    let img = load_icon(kind, size, true)
+    c.paint(img, x, y, size, size)
+    img.release()
+}
+
+pub fn Canvas.image(c: Canvas, path: str, x: f32, y: f32, w: f32, h: f32) needs { Graphics } {
+    if w <= 0.0 || h <= 0.0 { return }
+    let max_side = if w > h { w } else { h }
+    let img = thumbnail(path, (max_side.to_f64() * c.scale).ceil().to_u32())
+    c.paint(img, x, y, w, h)
+    img.release()
+}
+
+test "load Finder folder icon and release after paint" {
+    provide { Graphics } {
+        let icon = type_icon("public.folder", 16.0)
+        assert icon.valid() && icon.width >= 16 && icon.height >= 16
+        let c = begin(0, 16, 16, 64, 1.0)
+        c.clear()
+        c.paint(icon, 0.0, 0.0, 16.0, 16.0)
+        icon.release()
+        assert c.pixel(8, 8) != 0
+        c.end()
+    }
+}

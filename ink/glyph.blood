@@ -1,0 +1,87 @@
+namespace hemlock.ink
+
+// CoreText applies its stem darkening only in an opaque RGB context.
+// Position glyphs on a four-phase grid in device space. Use the brightest
+// component for neutral coverage so color fringes never reach the canvas.
+// Fall back to full CoreText drawing for color fonts and large runs.
+fn Canvas.draw_glyphs(c: Canvas, line: u64, x: f64, baseline: f64, size: f64, color: u32) -> bool needs { Graphics } {
+    let line_width = Draw.measure(line, 0, 0, 0)
+    let s = c.scale
+    let pad = (size * s * 0.4).ceil()
+    let width = (line_width * s + pad * 2.0).ceil()
+    let height = (size * s * 1.8).ceil()
+    let base = (size * s * 1.25).ceil()
+    if size * s >= 48.0 || width > 1024.0 || width <= 0.0 { return false }
+    let runs = Draw.runs(line)
+    let n = Draw.count(runs)
+    let ox = x * s
+    let oy = baseline * s
+    let x0 = ox.floor() - pad
+    let y0 = oy.floor() - base
+    let dy = if oy - oy.floor() < 0.25 { 0.0 } else { 1.0 - ((oy - oy.floor()) * 4.0).floor() / 4.0 }
+    let rows = height.to_u64()
+    let cols = width.to_u64()
+    let ctx = c.scratch
+    Draw.fill_color(ctx, 0.0, 0.0, 0.0, 1.0)
+    Draw.fill(ctx, Rect { x: 0.0, y: 96.0 - height, w: width, h: height })
+    Draw.fill_color(ctx, 1.0, 1.0, 1.0, 1.0)
+    Draw.save(ctx)
+    Draw.scale(ctx, s, s)
+    Draw.smooth(ctx, c.smoothing)
+    let r = 0u64
+    while r < n {
+        let run = Draw.at(runs, r)
+        let font = Draw.lookup(Draw.attr(run), load(Draw.font_key()))
+        if font == 0 || Draw.traits(font) & 8192 != 0 {
+            Draw.restore(ctx)
+            return false
+        }
+        let count = Draw.length(run)
+        let start = 0u64
+        while start < count {
+            let chunk = std.num.min(count - start, 128)
+            let range = Range { start: start, count: chunk }
+            let glyphs = [0u16; 128]
+            let points = [Point { x: 0.0, y: 0.0 }; 128]
+            Draw.glyphs(run, range, mut glyphs)
+            Draw.positions(run, range, mut points)
+            let i = 0u64
+            while i < chunk {
+                let px = (ox + points[i].x * s) - x0
+                points[i].x = (px * 4.0).floor() * 0.25 / s
+                points[i].y = (96.0 - base - dy) / s
+                i += 1
+            }
+            Draw.font_draw(font, glyphs, points, chunk, ctx)
+            start += chunk
+        }
+        r += 1
+    }
+    Draw.restore(ctx)
+    let clip = c.clip_pixels()
+    let l = std.num.max(clip.left, x0.to_i64())
+    let t = std.num.max(clip.top, y0.to_i64())
+    let end = std.num.min(clip.right, x0.to_i64() + cols.to_i64())
+    let bottom = std.num.min(clip.bottom, y0.to_i64() + rows.to_i64())
+    if end <= l || bottom <= t { return true }
+    let j = t
+    let src = [0u32; 1024]
+    let dst = [0u32; 1024]
+    let w = (end - l).to_u64()
+    while j < bottom {
+        let addr = c.scratch_data + (j - y0.to_i64()).to_u64() * 4096 + (l - x0.to_i64()).to_u64() * 4
+        let _ = Draw.read_row(mut src, addr, w * 4)
+        let target = c.address(l, j)
+        let _ = Draw.read_row(mut dst, target, w * 4)
+        let i = 0u64
+        while i < w {
+            let p = src[i]
+            let a = std.num.max(std.num.max(p & 255, (p >> 8) & 255), (p >> 16) & 255)
+            if a != 0 { dst[i] = c.cover(dst[i], color, a) }
+            i += 1
+        }
+        let _ = Draw.write_row(target, dst, w * 4)
+        j += 1
+    }
+    true
+}

@@ -1,0 +1,259 @@
+namespace hemlock.ink
+
+@repr(C) @derive(Copy)
+struct Rect {
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x: x.to_f64(), y: y.to_f64(), w: w.to_f64(), h: h.to_f64() }
+}
+
+@repr(C) @derive(Copy)
+struct Point {
+    x: f64
+    y: f64
+}
+
+@repr(C) @derive(Copy)
+struct Range {
+    start: u64 = 0
+    count: u64 = 0
+}
+
+pub bundle Graphics = { Draw, Images }
+
+shareable extern service Images {
+    fn value(@ptr mut out: [u64], source: std.ffi.Ptr<u64>, bytes: u64) -> u64 = "memcpy"
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn pop(pool: u64) = "objc_autoreleasePoolPop"
+    @objc_class("NSWorkspace")
+    fn workspace_class() -> std.ffi.Ptr<u8>
+    @objc("sharedWorkspace")
+    fn workspace(cls: std.ffi.Ptr<u8>) -> std.ffi.Ptr<u8>
+    @objc("iconForFile:")
+    fn file_icon(workspace: std.ffi.Ptr<u8>, path: u64) -> std.ffi.Ptr<u8>
+    @objc("iconForFileType:")
+    fn type_icon(workspace: std.ffi.Ptr<u8>, uti: u64) -> std.ffi.Ptr<u8>
+    @objc("CGImageForProposedRect:context:hints:")
+    fn cg_image(image: std.ffi.Ptr<u8>, mut bounds: Rect, context: u64, hints: u64) -> u64
+    fn retain(id: u64) -> u64 = "CFRetain"
+    fn provider(image: u64) -> u64 = "CGImageGetDataProvider"
+    fn copy_data(provider: u64) -> u64 = "CGDataProviderCopyData"
+    fn bytes(data: u64) -> u64 = "CFDataGetBytePtr"
+    fn nbytes(data: u64) -> u64 = "CFDataGetLength"
+    fn image_stride(image: u64) -> u64 = "CGImageGetBytesPerRow"
+    fn bits(image: u64) -> u64 = "CGImageGetBitsPerPixel"
+    fn format(image: u64) -> u32 = "CGImageGetBitmapInfo"
+    fn image_width(image: u64) -> u64 = "CGImageGetWidth"
+    fn image_height(image: u64) -> u64 = "CGImageGetHeight"
+    fn url(allocator: u64, path: [u8], folder: bool) -> u64 = "CFURLCreateFromFileSystemRepresentation"
+    fn image_source(url: u64, options: u64) -> u64 = "CGImageSourceCreateWithURL"
+    fn thumbnail(source: u64, index: u64, options: u64) -> u64 = "CGImageSourceCreateThumbnailAtIndex"
+    fn number(allocator: u64, kind: i64, @ptr value: [i64]) -> u64 = "CFNumberCreate"
+    @c_symbol("kCGImageSourceCreateThumbnailFromImageAlways")
+    fn thumb_always() -> std.ffi.Ptr<u64>
+    @c_symbol("kCGImageSourceCreateThumbnailWithTransform")
+    fn thumb_rotate() -> std.ffi.Ptr<u64>
+    @c_symbol("kCGImageSourceThumbnailMaxPixelSize")
+    fn thumb_size() -> std.ffi.Ptr<u64>
+    fn release(id: u64) = "CFRelease"
+    fn cf_string(allocator: u64, bytes: [u8], encoding: u32, external: bool) -> u64 = "CFStringCreateWithBytes"
+    @c_symbol("kCFBooleanTrue")
+    fn yes() -> std.ffi.Ptr<u64>
+    fn dictionary(allocator: u64, @ptr keys: [u64], @ptr values: [u64], count: u64, kc: u64, vc: u64) -> u64 = "CFDictionaryCreate"
+}
+
+extern service Draw {
+    fn runs(line: u64) -> u64 = "CTLineGetGlyphRuns"
+    fn count(arr: u64) -> u64 = "CFArrayGetCount"
+    fn at(arr: u64, i: u64) -> u64 = "CFArrayGetValueAtIndex"
+    fn attr(run: u64) -> u64 = "CTRunGetAttributes"
+    fn lookup(dict: u64, key: u64) -> u64 = "CFDictionaryGetValue"
+    fn length(run: u64) -> u64 = "CTRunGetGlyphCount"
+    fn glyphs(run: u64, move range: Range, @ptr mut out: [u16]) = "CTRunGetGlyphs"
+    fn positions(run: u64, move range: Range, @ptr mut out: [Point]) = "CTRunGetPositions"
+    fn font_draw(font: u64, @ptr glyphs: [u16], @ptr positions: [Point], count: u64, ctx: u64) = "CTFontDrawGlyphs"
+    fn traits(font: u64) -> u32 = "CTFontGetSymbolicTraits"
+    fn read_row(@ptr mut out: [u32], source: u64, bytes: u64) -> u64 = "memcpy"
+    fn write_row(dst: u64, @ptr row: [u32], bytes: u64) -> u64 = "memcpy"
+    fn draw_image(ctx: u64, move bounds: Rect, image: u64) = "CGContextDrawImage"
+    fn interpolate(ctx: u64, quality: i32) = "CGContextSetInterpolationQuality"
+    fn space() -> u64 = "CGColorSpaceCreateDeviceRGB"
+    fn bitmap(data: u64, width: u64, height: u64, depth: u64, stride: u64, space: u64, format: u32) -> u64 = "CGBitmapContextCreate"
+    fn data(ctx: u64) -> u64 = "CGBitmapContextGetData"
+    fn flush(ctx: u64) = "CGContextFlush"
+    fn fill(ctx: u64, move r: Rect) = "CGContextFillRect"
+    fn clear(ctx: u64, move r: Rect) = "CGContextClearRect"
+    fn clip(ctx: u64, move r: Rect) = "CGContextClipToRect"
+    fn clip_box(ctx: u64) -> Rect = "CGContextGetClipBoundingBox"
+    fn save(ctx: u64) = "CGContextSaveGState"
+    fn restore(ctx: u64) = "CGContextRestoreGState"
+    fn translate(ctx: u64, x: f64, y: f64) = "CGContextTranslateCTM"
+    fn scale(ctx: u64, x: f64, y: f64) = "CGContextScaleCTM"
+    fn fill_color(ctx: u64, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBFillColor"
+    fn stroke_color(ctx: u64, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBStrokeColor"
+    fn rounded(move bounds: Rect, rx: f64, ry: f64, matrix: u64) -> u64 = "CGPathCreateWithRoundedRect"
+    fn append(ctx: u64, path: u64) = "CGContextAddPath"
+    fn fill_path(ctx: u64) = "CGContextFillPath"
+    fn stroke_path(ctx: u64) = "CGContextStrokePath"
+    fn stroke_rect(ctx: u64, move bounds: Rect) = "CGContextStrokeRect"
+    fn line_width(ctx: u64, width: f64) = "CGContextSetLineWidth"
+    fn line_join(ctx: u64, kind: i32) = "CGContextSetLineJoin"
+    fn line_cap(ctx: u64, kind: i32) = "CGContextSetLineCap"
+    fn begin_path(ctx: u64) = "CGContextBeginPath"
+    fn move_to(ctx: u64, x: f64, y: f64) = "CGContextMoveToPoint"
+    fn line_to(ctx: u64, x: f64, y: f64) = "CGContextAddLineToPoint"
+    fn curve(ctx: u64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) = "CGContextAddCurveToPoint"
+    fn quad(ctx: u64, x1: f64, y1: f64, x2: f64, y2: f64) = "CGContextAddQuadCurveToPoint"
+    fn close(ctx: u64) = "CGContextClosePath"
+    @objc_class("NSFont")
+    fn font_class() -> std.ffi.Ptr<u8>
+    @objc("systemFontOfSize:weight:")
+    fn font(id: std.ffi.Ptr<u8>, size: f64, weight: f64) -> u64
+    @objc("fontWithName:size:")
+    fn named_font(id: std.ffi.Ptr<u8>, name: u64, size: f64) -> u64
+    @c_symbol("kCTFontAttributeName")
+    fn font_key() -> std.ffi.Ptr<u64>
+    @c_symbol("kCTForegroundColorFromContextAttributeName")
+    fn fg_key() -> std.ffi.Ptr<u64>
+    fn attributed(allocator: u64, value: u64, attrs: u64) -> u64 = "CFAttributedStringCreate"
+    fn line(attr: u64) -> u64 = "CTLineCreateWithAttributedString"
+    fn draw_line(line: u64, ctx: u64) = "CTLineDraw"
+    fn measure(line: u64, ascent: u64, descent: u64, leading: u64) -> f64 = "CTLineGetTypographicBounds"
+    fn truncate(line: u64, width: f64, kind: i32, token: u64) -> u64 = "CTLineCreateTruncatedLine"
+    fn ascent(font: u64) -> f64 = "CTFontGetAscent"
+    fn descent(font: u64) -> f64 = "CTFontGetDescent"
+    fn text_pos(ctx: u64, x: f64, y: f64) = "CGContextSetTextPosition"
+    fn allows_smooth(ctx: u64, enable: bool) = "CGContextSetAllowsFontSmoothing"
+    fn smooth(ctx: u64, enable: bool) = "CGContextSetShouldSmoothFonts"
+    fn allows_position(ctx: u64, enable: bool) = "CGContextSetAllowsFontSubpixelPositioning"
+    fn position(ctx: u64, enable: bool) = "CGContextSetShouldSubpixelPositionFonts"
+    fn allows_quantize(ctx: u64, enable: bool) = "CGContextSetAllowsFontSubpixelQuantization"
+    fn quantize(ctx: u64, enable: bool) = "CGContextSetShouldSubpixelQuantizeFonts"
+}
+
+fn load(ptr: std.ffi.Ptr<u64>) -> u64 needs { Images } {
+    let out = [0u64]
+    let _ = Images.value(mut out, ptr, 8)
+    out[0]
+}
+
+fn string(s: str) -> u64 needs { Images } {
+    Images.cf_string(0, s, 0x08000100, false)
+}
+
+/// Top-left coordinates are in points. All colors are RRGGBBAA.
+@derive(Copy)
+pub struct Canvas {
+    priv ctx: u64
+    pub scale: f64
+    priv data: u64
+    stride: u64
+    width: f64
+    height: f64
+    priv scratch: u64
+    priv scratch_data: u64
+    pub smoothing: bool = true
+    /// Recover exact percentage opacities for masks and text authored in HSLA.
+    pub percent_alpha: bool = false
+}
+
+/// Borrow a premultiplied BGRA8 surface. Pass data=0 for an offscreen bitmap.
+/// The bytes must remain valid through end(), which the caller calls exactly once.
+pub fn begin(data: u64, width: u64, height: u64, stride: u64, scale: f64) -> Canvas needs { Graphics } {
+    assert scale > 0.0 && width > 0 && height > 0 && stride >= width * 4
+    let space = Draw.space()
+    let ctx = Draw.bitmap(data, width, height, 8, stride, space, 0x2002)
+    // One RGBX coverage surface serves all text runs in this frame.
+    let scratch = Draw.bitmap(0, 1024, 96, 8, 4096, space, 5)
+    assert scratch != 0
+    Draw.allows_smooth(scratch, true)
+    Draw.smooth(scratch, true)
+    Draw.allows_position(scratch, true)
+    Draw.position(scratch, true)
+    Draw.allows_quantize(scratch, false)
+    Draw.quantize(scratch, false)
+    Images.release(space)
+    assert ctx != 0
+    Draw.translate(ctx, 0.0, height.to_f64())
+    Draw.scale(ctx, scale, -scale)
+    Draw.allows_smooth(ctx, true)
+    Draw.smooth(ctx, true)
+    Draw.allows_position(ctx, true)
+    Draw.position(ctx, true)
+    Draw.allows_quantize(ctx, false)
+    Draw.quantize(ctx, false)
+    Canvas { ctx: ctx, scratch: scratch, scratch_data: Draw.data(scratch), data: Draw.data(ctx), stride: stride, width: width.to_f64() / scale, height: height.to_f64() / scale, scale: scale }
+}
+
+pub fn Canvas.end(c: Canvas) needs { Graphics } {
+    Images.release(c.scratch)
+    Draw.flush(c.ctx)
+    Images.release(c.ctx)
+}
+
+pub fn Canvas.clear(c: Canvas) needs { Graphics } {
+    Draw.clear(c.ctx, Rect { x: 0.0, y: 0.0, w: c.width, h: c.height })
+}
+
+pub fn Canvas.clip(c: Canvas, x: f32, y: f32, w: f32, h: f32) needs { Graphics } {
+    Draw.save(c.ctx)
+    Draw.clip(c.ctx, rect(x, y, if w < 0.0 { 0.0 } else { w }, if h < 0.0 { 0.0 } else { h }))
+}
+
+pub fn Canvas.restore(c: Canvas) needs { Graphics } {
+    Draw.restore(c.ctx)
+}
+
+fn channel(color: u32, shift: u32) -> f64 {
+    ((color >> shift) & 255).to_f64() / 255.0
+}
+
+fn Canvas.color(c: Canvas, color: u32, stroke: bool) needs { Graphics } {
+    let r = channel(color, 24)
+    let g = channel(color, 16)
+    let b = channel(color, 8)
+    let a = channel(color, 0)
+    if stroke {
+        Draw.stroke_color(c.ctx, r, g, b, a)
+    } else {
+        Draw.fill_color(c.ctx, r, g, b, a)
+    }
+}
+
+fn Canvas.rounded(c: Canvas, bounds: Rect, radius: f64) needs { Graphics } {
+    let r = if radius * 2.0 > bounds.w { bounds.w / 2.0 } else { radius }
+    if r * 2.0 > bounds.h { r = bounds.h / 2.0 }
+    let path = Draw.rounded(bounds, r, r, 0)
+    Draw.append(c.ctx, path)
+    Images.release(path)
+}
+
+pub fn Canvas.fill(c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) needs { Graphics } {
+    if w <= 0.0 || h <= 0.0 || color & 255 == 0 { return }
+    c.color(color, false)
+    if radius <= 0.0 {
+        Draw.fill(c.ctx, rect(x, y, w, h))
+    } else {
+        c.rounded(rect(x, y, w, h), radius.to_f64())
+        Draw.fill_path(c.ctx)
+    }
+}
+
+pub fn Canvas.border(c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, thickness: f32, color: u32) needs { Graphics } {
+    if w <= thickness || h <= thickness || thickness <= 0.0 { return }
+    c.color(color, true)
+    Draw.line_width(c.ctx, thickness.to_f64())
+    let d = thickness * 0.5
+    let bounds = rect(x + d, y + d, w - thickness, h - thickness)
+    if radius <= d {
+        Draw.stroke_rect(c.ctx, bounds)
+    } else {
+        c.rounded(bounds, (radius - d).to_f64())
+        Draw.stroke_path(c.ctx)
+    }
+}

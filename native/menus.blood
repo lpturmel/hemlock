@@ -1,0 +1,66 @@
+namespace hemlock.native
+
+/// Use with item(). These four low bits are also the high NSEvent modifiers.
+pub const SHIFT: u64 = 1
+pub const CONTROL: u64 = 2
+pub const OPTION: u64 = 4
+pub const COMMAND: u64 = 8
+
+/// Append a menu to the application menu bar. Its handle lives as long as
+/// the installed main menu. The first one is the application menu.
+pub fn menu(app: App, title: str) -> u64 needs { Mac } {
+    let bar = get(app.id, c"mainMenu")
+    if bar == 0 {
+        bar = get(Mac.cls(c"NSMenu"), c"new")
+        set(app.id, c"setMainMenu:", bar)
+        send(bar, c"release")
+    }
+    let parent = Mac.three(bar, Mac.sel(c"addItemWithTitle:action:keyEquivalent:"), ns_text(title), 0, ns(c""))
+    let submenu = Mac.one(alloc(c"NSMenu"), Mac.sel(c"initWithTitle:"), ns_text(title))
+    set(parent, c"setSubmenu:", submenu)
+    set_flag(submenu, c"setAutoenablesItems:", false)
+    send(submenu, c"release")
+    submenu
+}
+
+pub fn separator(submenu: u64) needs { Mac } {
+    set(submenu, c"addItem:", get(Mac.cls(c"NSMenuItem"), c"separatorItem"))
+}
+
+// Standard target/action dispatch appends the sender to a native queue. The
+// next poll translates the item to the same Event used by keyboard dispatch.
+priv fn append(submenu: u64, title: str, shortcut: str, tag: u64) needs { Mac } {
+    let selector = Mac.sel(c"addObject:")
+    let entry = Mac.three(submenu, Mac.sel(c"addItemWithTitle:action:keyEquivalent:"),
+        ns_text(title), selector, ns_text(shortcut))
+    set(entry, c"setTarget:", pending(application(), c"hemlockCommands"))
+    set(entry, c"setTag:", tag)
+    set(entry, c"setKeyEquivalentModifierMask:", ((tag >> 32) & 15) << 17)
+}
+
+/// A menu choice delivers kind 10 with the supplied hardware key code.
+pub fn item(submenu: u64, title: str, shortcut: str, key: u32, modifiers: u64) needs { Mac } {
+    append(submenu, title, shortcut, key.to_u64() | ((modifiers & 15) << 32))
+}
+
+/// A choice without a keyboard equivalent delivers kind 102 and key = id.
+pub fn command(submenu: u64, title: str, id: u32) needs { Mac } {
+    append(submenu, title, "", id.to_u64() | (1u64 << 36))
+}
+
+priv fn menu_event(tag: u64, window: u64) -> Event {
+    let kind = if (tag >> 36) == 0 { 10u32 } else { 102u32 }
+    let event = event_for(kind, window, ((tag >> 32) & 15) << 17)
+    event.key = (tag & 0xffffffff).to_u32()
+    event
+}
+
+priv fn read_menu(app: App) -> Event needs { Mac } {
+    let queue = pending(app.id, c"hemlockCommands")
+    let entry = get(queue, c"firstObject")
+    if entry == 0 { return Event {} }
+    let event = menu_event(get(entry, c"tag"), get(app.id, c"keyWindow"))
+    event.text = string_value(get(entry, c"keyEquivalent"))
+    set(queue, c"removeObjectAtIndex:", 0)
+    event
+}

@@ -1,0 +1,48 @@
+namespace hemlock.native
+
+test "center in global coordinates including a screen left of the main display" {
+    let f = centered(Rect { x:-1920.0, y:120.0, w:1920.0, h:1080.0 }, 900, 560)
+    assert f.x == -1410.0 && f.y == 380.0 && f.w == 900.0 && f.h == 560.0
+}
+
+test "shared Metal buffer pitch covers all pixels with less than a row of alignment" {
+    let width = 1u64
+    while width <= 8192 {
+        let stride = row_bytes(width)
+        assert stride >= width * 4 && stride < width * 4 + 256 && stride % 256 == 0
+        width += 1
+    }
+}
+
+test "menu sender tags preserve physical keys and keyboard modifiers" {
+    let event = menu_event(((COMMAND | SHIFT) << 32) | 17, 88)
+    assert event.window == 88 && event.kind == 10 && event.key == 17
+    assert event.shift && event.command && !event.option && !event.control
+    let other = menu_event(((OPTION | CONTROL) << 32) | 0, 11)
+    assert !other.shift && !other.command && other.option && other.control
+    let cmd = menu_event((1u64 << 36) | 21, 1)
+    assert cmd.kind == 102 && cmd.key == 21 && !cmd.command && !cmd.option
+}
+
+test "drop destinations never propose moving from a copy-only source" {
+    assert operation(1, false) == 1 && operation(1, true) == 1
+    assert operation(17, false) == 16 && operation(17, true) == 1
+    assert operation(16, true) == 0 && operation(0, false) == 0
+}
+
+test "closed and capture windows cannot request a folder handler change" {
+    assert !askable(Window.empty())
+    assert !askable(Window { id:1, capture:true })
+    assert askable(Window { id:1, capture:false })
+}
+
+test "Foundation bridge round-trips Unicode titles and file URLs without a window" {
+    provide { Mac } {
+        let pool = Mac.push()
+        defer Mac.pop(pool)
+        assert string_value(ns_text("Été 🔎")) == "Été 🔎"
+        assert file_url("example.txt") == 0
+        let paths = paths_from(array_of(file_url("/tmp/two words #1")))
+        assert paths.len() == 1 && paths[0] == "/tmp/two words #1"
+    }
+}

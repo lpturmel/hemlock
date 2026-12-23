@@ -1,0 +1,85 @@
+namespace hemlock.native
+
+/// Input in window points, measured from the top left. Kind follows NSEventType
+/// (1/2 primary button, 3/4 secondary, 5 move, 6 drag, 10/11 key, 22 wheel).
+/// A zero kind lets the caller check tasks and timers without a busy loop.
+pub struct Event {
+    window: u64 = 0
+    kind: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    dx: f64 = 0.0
+    dy: f64 = 0.0
+    clicks: u32 = 0
+    key: u32 = 0
+    text: str = ""
+    paths: Vec<str> = []
+    shift: bool = false
+    control: bool = false
+    option: bool = false
+    command: bool = false
+}
+
+priv fn event_for(kind: u32, window: u64, mods: u64) -> Event {
+    Event {
+        kind, window
+        shift: (mods & 131072) != 0
+        control: (mods & 262144) != 0
+        option: (mods & 524288) != 0
+        command: (mods & 1048576) != 0
+    }
+}
+
+priv fn string_value(obj: u64) -> str needs { Mac } {
+    if obj == 0 { return "" }
+    Mac.utf8(obj, Mac.sel(c"UTF8String")).to_str() ?? ""
+}
+
+priv fn convert(e: u64) -> Event needs { Mac } {
+    let kind = get(e, c"type").to_u32()
+    let window = get(e, c"window")
+    if window == 0 { return Event {} }
+    let out = event_for(kind, window, get(e, c"modifierFlags"))
+    if kind == 10 || kind == 11 || kind == 12 {
+        out.key = Mac.small(e, Mac.sel(c"keyCode")).to_u32()
+        if kind != 12 { out.text = string_value(get(e, c"characters")) }
+    } else if kind <= 9 || kind == 22 || (kind >= 25 && kind <= 27) {
+        let p = Mac.point(e, Mac.sel(c"locationInWindow"))
+        out.x = p.x
+        out.y = frame(get(window, c"contentView")).h - p.y
+        if kind == 22 {
+            let scale = if flag(e, c"hasPreciseScrollingDeltas") { 1.0 } else { 32.0 }
+            out.dx = Mac.number(e, Mac.sel(c"scrollingDeltaX")) * scale
+            out.dy = Mac.number(e, Mac.sel(c"scrollingDeltaY")) * scale
+        } else if kind <= 4 || kind == 25 || kind == 26 {
+            out.clicks = get(e, c"clickCount").to_u32()
+        }
+    } else {
+        out.kind = 0
+    }
+    out
+}
+
+pub fn poll(mut app: App, timeout: f64) -> Event needs { Mac } {
+    Mac.pop(app.pool)
+    app.pool = Mac.push()
+    let menu_choice = read_menu(app)
+    if menu_choice.kind != 0 { return move menu_choice }
+    let pending_event = external_event(app)
+    if pending_event.kind != 0 { return move pending_event }
+    let date = Mac.date(Mac.cls(c"NSDate"), Mac.sel(c"dateWithTimeIntervalSinceNow:"), timeout)
+    let e = Mac.next(app.id, Mac.sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:"),
+        0xffffffffffffffff, date, app.mode, 1)
+    if e == 0 { return Event {} }
+    let event = convert(e)
+    if event.kind == 1 || event.kind == 6 || event.kind == 2 {
+        Mac.associate(app.id, Mac.sel(c"hemlockMouseEvent"), if event.kind == 2 { 0u64 } else { e }, 1)
+    }
+    // Handle keyboard input in Blood. Sending a second copy through the default
+    // responder chain would beep and execute key equivalents twice.
+    if event.kind != 10 && event.kind != 11 {
+        set(app.id, c"sendEvent:", e)
+    }
+    send(app.id, c"updateWindows")
+    event
+}

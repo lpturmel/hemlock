@@ -1,0 +1,209 @@
+namespace hemlock.native
+
+/// The host runs on macOS's main thread. Start one App, open one or more
+/// windows, pump events, close each Window, then stop the App. AppKit objects
+/// obtained from an event remain valid until the next poll.
+pub struct App {
+    pub name: str = ""
+    priv id: u64 = 0
+    priv delegate_id: u64 = 0
+    priv pool: u64 = 0
+    priv mode: u64 = 0
+    priv device: u64 = 0
+    priv queue: u64 = 0
+    priv capture: bool = false
+}
+
+pub struct Options {
+    title: str = ""
+    width: i32 = 1240
+    height: i32 = 780
+    min_width: i32 = 0
+    min_height: i32 = 0
+    display: u64 = 0
+    sidebar: bool = true
+    lights_x: i32 = 16
+    lights_y: i32 = 17
+    resizable: bool = true
+    minimizable: bool = true
+}
+
+/// The framebuffer is owned by the window. Reacquire its address after a
+/// resize, and do not access it across present or close.
+pub struct Window {
+    id: u64 = 0
+    width: i32 = 0
+    height: i32 = 0
+    scale: f64 = 0.0
+    pixel_width: u64 = 0
+    pixel_height: u64 = 0
+    stride: u64 = 0
+    pixels: u64 = 0
+    priv view: u64 = 0
+    priv layer_id: u64 = 0
+    priv device: u64 = 0
+    priv queue: u64 = 0
+    priv buffer: u64 = 0
+    priv lights_x: i32 = 0
+    priv lights_y: i32 = 0
+    priv capture: bool = false
+}
+
+/// A sentinel for a window which has not yet opened or has already closed.
+pub fn Window.empty() -> Window { Window {} }
+
+pub fn start(capture: bool) -> App needs { Mac } {
+    assert Mac.main_thread() != 0
+    let pool = Mac.push()
+    let id = get(Mac.cls(c"NSApplication"), c"sharedApplication")
+    let policy = if capture { 1u64 } else { 0u64 }
+    let _ = Mac.one(id, Mac.sel(c"setActivationPolicy:"), policy)
+    let dark = Mac.one(Mac.cls(c"NSAppearance"), Mac.sel(c"appearanceNamed:"), ns(c"NSAppearanceNameDarkAqua"))
+    set(id, c"setAppearance:", dark)
+    set_flag(Mac.cls(c"NSWindow"), c"setAllowsAutomaticWindowTabbing:", false)
+    let delegate_id = delegate(id)
+    send(id, c"finishLaunching")
+    let mode = get(ns(c"kCFRunLoopDefaultMode"), c"retain")
+    let device = Mac.device()
+    let queue = get(device, c"newCommandQueue")
+    assert device != 0 && queue != 0
+    let name = string_value(get(get(Mac.cls(c"NSProcessInfo"), c"processInfo"), c"processName"))
+    App { id, delegate_id, pool, mode, device, queue, capture, name:move name }
+}
+
+pub fn stop(mut app: App) needs { Mac } {
+    if app.id != 0 {
+        Mac.associate(app.id, Mac.sel(c"hemlockMouseEvent"), 0, 1)
+        set(app.id, c"setMainMenu:", 0)
+        set(app.id, c"setDelegate:", 0)
+        Mac.associate(app.id, Mac.sel(c"hemlockCommands"), 0, 1)
+        Mac.associate(app.id, Mac.sel(c"hemlockOpen"), 0, 1)
+        Mac.associate(app.id, Mac.sel(c"hemlockDrops"), 0, 1)
+        send(app.delegate_id, c"release")
+        send(app.queue, c"release")
+        send(app.device, c"release")
+        send(app.mode, c"release")
+        Mac.pop(app.pool)
+        app = App {}
+    }
+}
+
+pub fn open(app: App, options: Options) -> Window needs { Mac } {
+    let bytes = std.bytes.of_str(options.title)
+    open_window(app, bytes.view_of(), options.width, options.height, options.min_width, options.min_height,
+        options.display, options.sidebar, options.lights_x, options.lights_y, options.resizable, options.minimizable)
+}
+
+priv fn centered(screen: Rect, width: i32, height: i32) -> Rect {
+    let w = width.to_f64()
+    let h = height.to_f64()
+    Rect { x: (screen.x + (screen.w - w) * 0.5).floor(), y: (screen.y + (screen.h - h) * 0.5).floor(), w, h }
+}
+
+priv fn open_window(app: App, title: [u8], width: i32, height: i32, min_width: i32, min_height: i32,
+    display: u64, sidebar: bool, lights_x: i32, lights_y: i32, resizable: bool, minimizable: bool) -> Window needs { Mac } {
+    let screens = get(Mac.cls(c"NSScreen"), c"screens")
+    let screen = if display < get(screens, c"count") {
+        Mac.one(screens, Mac.sel(c"objectAtIndex:"), display)
+    } else {
+        get(Mac.cls(c"NSScreen"), c"mainScreen")
+    }
+    let rect = centered(frame(screen), std.num.max(width, min_width), std.num.max(height, min_height))
+    // Titled, closable and full-size content. Standard buttons are retained.
+    let style = 32771u64
+    if resizable { style |= 8 }
+    if minimizable { style |= 4 }
+    let id = Mac.window_init(alloc(c"NSWindow"), Mac.sel(c"initWithContentRect:styleMask:backing:defer:"),
+        rect, style, 2, 0)
+    assert id != 0
+    set_flag(id, c"setReleasedWhenClosed:", false)
+    set_flag(id, c"setMovableByWindowBackground:", false)
+    set(id, c"setTitle:", string(title))
+    set_flag(id, c"setTitlebarAppearsTransparent:", true)
+    set(id, c"setTitleVisibility:", 1)
+    set_flag(id, c"setAcceptsMouseMovedEvents:", true)
+    Mac.set_size(id, Mac.sel(c"setContentMinSize:"), Pair { x:min_width.to_f64(), y:min_height.to_f64() })
+    let content = get(id, c"contentView")
+    let bounds = Mac.frame(content, Mac.sel(c"bounds"))
+    let view = Mac.view_init(get(content_class(), c"alloc"), Mac.sel(c"initWithFrame:"), bounds)
+    set(view, c"registerForDraggedTypes:", array_of(ns(c"public.file-url")))
+    set(view, c"setAutoresizingMask:", 18)
+    let layer_id = install_metal(app.device, view, sidebar)
+    set(content, c"addSubview:", view)
+    if sidebar {
+        set_flag(id, c"setOpaque:", false)
+        set(id, c"setBackgroundColor:", Mac.color(Mac.cls(c"NSColor"), Mac.sel(c"colorWithSRGBRed:green:blue:alpha:"), 0.0, 0.0, 0.0, 0.0001))
+        let effect = Mac.view_init(alloc(c"NSVisualEffectView"), Mac.sel(c"initWithFrame:"), bounds)
+        set(effect, c"setMaterial:", 7)
+        set(effect, c"setBlendingMode:", 0)
+        set(effect, c"setState:", 0)
+        set(effect, c"setAutoresizingMask:", 18)
+        Mac.below(content, Mac.sel(c"addSubview:positioned:relativeTo:"), effect, -1, view)
+        send(effect, c"release")
+    }
+    send(view, c"release")
+    if app.capture {
+        set(id, c"setLevel:", 3)
+        set(id, c"setCollectionBehavior:", 257)
+        set_flag(id, c"setIgnoresMouseEvents:", true)
+        send(id, c"orderFrontRegardless")
+    } else {
+        set(id, c"makeKeyAndOrderFront:", 0)
+        send(app.id, c"activate")
+    }
+    let win = Window { id, view, layer_id, device:app.device, queue:app.queue,
+        lights_x, lights_y, capture:app.capture }
+    let _ = resize(mut win)
+    win
+}
+
+// AppKit repositions controls when the title bar is laid out. Measure the
+// system spacing first. Full screen owns its own controls.
+priv fn lights(win: Window) needs { Mac } {
+    if (get(win.id, c"styleMask") & 16384) != 0 { return }
+    let button = Mac.sel(c"standardWindowButton:")
+    let close_btn = Mac.one(win.id, button, 0)
+    let mini_btn = Mac.one(win.id, button, 1)
+    let zoom_btn = Mac.one(win.id, button, 2)
+    if close_btn == 0 || mini_btn == 0 || zoom_btn == 0 { return }
+    let bar = frame(win.id).h - Mac.frame(win.id, Mac.sel(c"contentLayoutRect")).h
+    let a = frame(close_btn)
+    let b = frame(mini_btn)
+    let c = frame(zoom_btn)
+    let spacing = b.x - a.x
+    a.x = win.lights_x.to_f64()
+    a.y = bar - win.lights_y.to_f64() - a.h
+    b.x = a.x + spacing
+    b.y = a.y
+    c.x = b.x + spacing
+    c.y = a.y
+    let sel = Mac.sel(c"setFrame:")
+    Mac.set_frame(close_btn, sel, a)
+    Mac.set_frame(mini_btn, sel, b)
+    Mac.set_frame(zoom_btn, sel, c)
+}
+
+pub fn refresh(mut win: Window) -> bool needs { Mac } { win.id != 0 && resize(mut win) }
+
+pub fn visible(win: Window) -> bool needs { Mac } { win.id != 0 && (flag(win.id, c"isVisible") || flag(win.id, c"isMiniaturized")) }
+
+pub fn raise(win: Window) needs { Mac } {
+    if win.capture { send(win.id, c"orderFrontRegardless") }
+    else { set(win.id, c"makeKeyAndOrderFront:", 0) }
+}
+
+pub fn drag(win: Window) needs { Mac } {
+    let event = Mac.association(application(), Mac.sel(c"hemlockMouseEvent"))
+    if event != 0 && get(event, c"type") == 1 && get(event, c"window") == win.id {
+        set(win.id, c"performWindowDragWithEvent:", event)
+    }
+}
+
+pub fn close(mut win: Window) needs { Mac } {
+    if win.id != 0 {
+        if flag(win.id, c"isVisible") || flag(win.id, c"isMiniaturized") { send(win.id, c"close") }
+        send(win.buffer, c"release")
+        send(win.id, c"release")
+        win = Window {}
+    }
+}

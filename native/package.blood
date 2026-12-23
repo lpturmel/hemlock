@@ -1,0 +1,15 @@
+Package {
+    name: "hemlock.native"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "objc_getClass", "sel_registerName", "objc_msgSend",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
+            "MTLCreateSystemDefaultDevice", "pthread_main_np",
+            "objc_allocateClassPair", "objc_registerClassPair", "class_addMethod",
+            "objc_getAssociatedObject", "objc_setAssociatedObject",
+            "hemlock_native_*"
+        ]
+        macos: Link { frameworks: ["AppKit", "Foundation", "Metal", "QuartzCore", "UniformTypeIdentifiers"] }
+    }
+}
