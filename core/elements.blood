@@ -117,6 +117,18 @@ pub fn Selection.select(mut s: Selection, n: u32, row: u32, mode: Select) {
     if mode == .Toggle {
         if s.has(row) { s.count -= 1 } else { s.count += 1 }
         if !s.toggles.remove(row) { s.toggles.insert(row) }
+        // Keep the shift anchor at the clicked row. Commands and previews
+        // follow an actual selection, never a row the user just deselected.
+        if !s.has(row) {
+            s.cursor = .None
+            if s.count == 0 { return }
+            for i in s.span.first..s.span.end {
+                if s.has(i) { s.cursor = .Some(i); return }
+            }
+            for i in s.toggles.items_view() {
+                if !s.span.contains(i) { s.cursor = .Some(i); return }
+            }
+        }
         return
     }
     s.toggles = Set.new()
@@ -159,4 +171,14 @@ test "large selections remain compact under command and shift clicks" {
     assert s.count == 10 && !s.has(290)
     s.clear()
     assert s.count == 0
+}
+
+test "toggle retains a selected cursor independently of the shift anchor" {
+    let s = Selection {}
+    s.select(10000000, 9000000, .Toggle)
+    s.select(10000000, 1, .Toggle)
+    s.select(10000000, 1, .Toggle)
+    assert s.cursor == .Some(9000000) && s.anchor == .Some(1)
+    s.select(10000000, 9000000, .Toggle)
+    assert s.count == 0 && s.cursor.is_none()
 }

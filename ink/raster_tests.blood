@@ -1,0 +1,54 @@
+namespace hemlock.ink
+
+test "bilinear sampling preserves fractional precision and alpha" {
+    let black = 0xff000000u32
+    let white = 0xffffffffu32
+    assert filtered(black, white, white, black, 128, 128, 0, 1.0) == 0xff808080
+    assert filtered(black, white, white, black, 0, 0, 0, 1.0) == black
+    assert filtered(white, white, white, white, 0, 0, 0, 0.5) == 0x80808080
+    assert filtered(0, 0, 0, 0, 51, 27, 0xff123456, 1.0) == 0xff123456
+    assert straight(0x80000080) == 0xff000080
+}
+
+test "rounded thumbnails respect clipping without changing the source" {
+    provide { Graphics } {
+        let space = Images.device_rgb()
+        let ctx = Images.image_context(0, 16, 16, 8, 64, space, 1)
+        Images.release(space)
+        assert ctx != 0
+        Draw.fill_color(ctx, 0.0, 1.0, 0.0, 1.0)
+        Draw.fill(ctx, Rect { x: 0.0, y: 0.0, w: 16.0, h: 16.0 })
+        let img = Image { handle: ctx, pixels: Images.image_bytes(ctx), stride: 64, width: 16, height: 16 }
+        let c = begin(0, 16, 8, 64, 1.0)
+        c.clear()
+        c.clip(0.0, 0.0, 7.0, 8.0)
+        c.paint_rounded(img, 0.0, 0.0, 8.0, 8.0, 4.0)
+        c.restore()
+        c.paint(img, 8.0, 0.0, 8.0, 8.0)
+        img.release()
+        assert c.pixel(0, 0) == 0 && c.pixel(4, 4) == 0xff00ff00
+        assert c.pixel(7, 4) == 0 && c.pixel(8, 0) == 0xff00ff00
+        c.end()
+    }
+}
+
+test "ellipsis reshapes complete glyphs and empty runs leave pixels untouched" {
+    provide { Graphics } {
+        let c = begin(0, 180, 44, 720, 1.0)
+        c.clear()
+        c.text("a long line", 5.0, 16.0, 1.0, 13.0, 400, 0xffffffff)
+        c.text("empty", 0.0, 18.0, 80.0, 14.0, 400, 0xffffff00)
+        c.text("a long line and a long suffix", 92.0, 16.0, 68.0, 13.0, 400, 0xffffffff)
+        let count = 0u64
+        for y in 0..32 {
+            for x in 0..180 {
+                if c.pixel(x.to_i64(), y.to_i64()) != 0 {
+                    assert x >= 92 && x < 161
+                    count += 1
+                }
+            }
+        }
+        assert count > 30
+        c.end()
+    }
+}

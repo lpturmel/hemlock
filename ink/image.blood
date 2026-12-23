@@ -6,8 +6,8 @@ pub struct Image {
     priv handle: u64 = 0
     priv pixels: u64 = 0
     priv stride: u64 = 0
-    pub width: u64 = 0
-    pub height: u64 = 0
+    priv width: u64 = 0
+    priv height: u64 = 0
 }
 
 fn icon_storage(cg: u64) -> Image needs { Images } {
@@ -28,6 +28,17 @@ fn icon_storage(cg: u64) -> Image needs { Images } {
             }
         }
     }
+    // ImageIO may supply a grayscale, 24-bit or byte-swapped source.
+    // Normalize it once off-thread, preserving the exact decoded pixels.
+    if width > 0 && width <= 1024 && height > 0 && height <= 1024 {
+        let space = Images.device_rgb()
+        let ctx = Images.image_context(0, width, height, 8, width * 4, space, 1)
+        Images.release(space)
+        if ctx != 0 {
+            Images.unpack(ctx, Rect { x:0.0, y:0.0, w:width.to_f64(),h:height.to_f64() }, cg)
+            return Image { handle:ctx, pixels: Images.image_bytes(ctx), stride:width * 4, width:width, height:height }
+        }
+    }
     image_from_handle(Images.retain(cg))
 }
 
@@ -40,6 +51,9 @@ fn image_from_handle(cg: u64) -> Image needs { Images } {
     if cg == 0 { return Image {} }
     Image { handle: cg, width: Images.image_width(cg), height: Images.image_height(cg) }
 }
+
+/// Pixel dimensions of the source. Empty images return (0, 0).
+pub fn Image.size(image: Image) -> (u64, u64) { (image.width, image.height) }
 
 pub fn Image.valid(image: Image) -> bool { image.handle != 0 }
 
@@ -92,11 +106,17 @@ pub fn thumbnail(path: str, max_px: u32) -> Image needs { Images } {
     Images.release(options)
     Images.release(limit)
     Images.release(src)
-    image_from_handle(cg)
+    let output = icon_storage(cg)
+    if cg != 0 { Images.release(cg) }
+    move output
 }
 
 /// Draw an immutable image, preserving aspect ratio and centering in the box.
 pub fn Canvas.paint(c: Canvas, image: Image, x: f32, y: f32, w: f32, h: f32) needs { Graphics } {
+    c.paint_rounded(image, x, y, w, h, 0.0)
+}
+
+pub fn Canvas.paint_rounded(c: Canvas, image: Image, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Graphics } {
     if !image.valid() || w <= 0.0 || h <= 0.0 || image.width == 0 || image.height == 0 { return }
     let sx = w.to_f64() / image.width.to_f64()
     let sy = h.to_f64() / image.height.to_f64()
@@ -106,10 +126,14 @@ pub fn Canvas.paint(c: Canvas, image: Image, x: f32, y: f32, w: f32, h: f32) nee
     let left = x.to_f64() + (w.to_f64() - width) / 2.0
     let bottom = y.to_f64() + (h.to_f64() + height) / 2.0
     if image.pixels != 0 {
-        c.sample(image, left, bottom - height, width, height)
+        c.sample(image, left, bottom - height, width, height, radius * c.scale.to_f32())
         return
     }
     Draw.save(c.ctx)
+    if radius > 0.0 {
+        c.rounded(Rect { x:left, y:bottom - height, w:width, h:height }, radius.to_f64())
+        Draw.path_clip(c.ctx)
+    }
     Draw.translate(c.ctx, left, bottom)
     Draw.scale(c.ctx, 1.0, -1.0)
     Draw.interpolate(c.ctx, 2)

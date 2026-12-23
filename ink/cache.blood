@@ -180,12 +180,16 @@ pub fn Cache.type_icon(cache: Cache, c: Canvas, kind: str, x: f32, y: f32, size:
 }
 
 pub fn Cache.image(cache: Cache, c: Canvas, path: str, x: f32, y: f32, w: f32, h: f32) needs { Graphics } {
+    cache.rounded_image(c, path, x, y, w, h, 0.0)
+}
+
+pub fn Cache.rounded_image(cache: Cache, c: Canvas, path: str, x: f32, y: f32, w: f32, h: f32, radius: f32) needs { Graphics } {
     if w <= 0.0 || h <= 0.0 { return }
     let side = if w > h { w } else { h }
     let px = (side.to_f64() * c.scale).ceil().to_u32()
     let bucket = if px <= 64 { 64u32 } else if px <= 256 { 256u32 } else if px <= 1024 { 1024u32 } else { 2048u32 }
     let img = cache.request(.Thumb, path, bucket)
-    c.paint(img, x, y, w, h)
+    c.paint_rounded(img, x, y, w, h, radius)
     img.release()
 }
 

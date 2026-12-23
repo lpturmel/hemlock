@@ -14,11 +14,17 @@ fn straight(p: u32) -> u32 {
 fn mix4(a: u32, b: u32, c: u32, d: u32, x: u32, y: u32, shift: u32) -> u32 {
     let l = (((a >> shift) & 255) * (256 - x) + ((b >> shift) & 255) * x)
     let r = (((c >> shift) & 255) * (256 - x) + ((d >> shift) & 255) * x)
-    (l * (256 - y) + r * y + 32767) >> 16
+    l * (256 - y) + r * y
 }
 
-fn filtered(a: u32, b: u32, c: u32, d: u32, x: u32, y: u32) -> u32 {
-    if a == b && a == c && a == d { return straight(a) }
+// Retain four fractional bits between bilinear filtering and blending.
+fn filtered_byte(channel: u32) -> u32 {
+    let value = ((channel + 2048) >> 12).to_f32() / 4080.0
+    (value.to_f64() * 255.0).round_ties_even().to_u32()
+}
+
+fn filtered(a: u32, b: u32, c: u32, d: u32, x: u32, y: u32, dst: u32, edge: f32) -> u32 {
+    if a == b && a == c && a == d && edge >= 1.0 { return blend(dst, straight(a), 255) }
     let u = straight(a)
     let v = straight(b)
     let s = straight(c)
@@ -27,15 +33,26 @@ fn filtered(a: u32, b: u32, c: u32, d: u32, x: u32, y: u32) -> u32 {
     let green = mix4(u, v, s, t, x, y, 16)
     let blue = mix4(u, v, s, t, x, y, 8)
     let alpha = mix4(u, v, s, t, x, y, 0)
-    (red << 24) | (green << 16) | (blue << 8) | alpha
+    if edge >= 1.0 && alpha == 16711680 {
+        return 0xff000000 | (filtered_byte(red) << 16) | (filtered_byte(green) << 8) | filtered_byte(blue)
+    }
+    if edge <= 0.0 || alpha == 0 { return dst }
+    let opacity = edge * (((alpha + 2048) >> 12).to_f32() / 4080.0)
+    let inv = 1.0f32 - opacity
+    let oa = std.num.min(255u32, (dst >> 24) + (opacity * 255.0).round_ties_even().to_u32())
+    let factor = opacity / 16.0
+    let orr = (((dst >> 16) & 255).to_f32() * inv + ((red + 2048) >> 12).to_f32() * factor).round_ties_even().to_u32()
+    let og = (((dst >> 8) & 255).to_f32() * inv + ((green + 2048) >> 12).to_f32() * factor).round_ties_even().to_u32()
+    let ob = ((dst & 255).to_f32() * inv + ((blue + 2048) >> 12).to_f32() * factor).round_ties_even().to_u32()
+    (oa << 24) | (orr << 16) | (og << 8) | ob
 }
 
 fn sample_index(offset: i64, size: i64, source: u64) -> u64 {
     let norm = ((offset * 2 + 1).to_u64() * source * 128 + size.to_u64() / 2) / size.to_u64()
-    if norm < 128 { 0 } else { std.num.min(norm - 128, (source - 1) << 8) }
+    if norm < 128 { 0 } else { norm - 128 }
 }
 
-fn Canvas.sample(c: Canvas, image: Image, x: f64, y: f64, w: f64, h: f64) needs { Graphics } {
+fn Canvas.sample(c: Canvas, image: Image, x: f64, y: f64, w: f64, h: f64, radius: f32) needs { Graphics } {
     let px = (x * c.scale).round().to_i64()
     let py = (y * c.scale).round().to_i64()
     let width = (w * c.scale).round().to_i64()
@@ -46,16 +63,22 @@ fn Canvas.sample(c: Canvas, image: Image, x: f64, y: f64, w: f64, h: f64) needs 
     let t = std.num.max(py, clip.top)
     let b = std.num.min(py + height, clip.bottom)
     if l >= r || t >= b { return }
-    let first = [0u32; 1024]
-    let second = [0u32; 1024]
+    let rad = std.num.min(radius, std.num.min(width, height).to_f32() * 0.5)
+    let first = [0u32; 1025]
+    let second = [0u32; 1025]
     let out = [0u32; 128]
     let j = t
     while j < b {
         let v = sample_index(j - py, height, image.height)
         let sy = v >> 8
-        let below = std.num.min(sy + 1, image.height - 1)
+        let below = sy + 1
         let _ = Draw.read_row(mut first, image.pixels + sy * image.stride, image.width * 4)
-        let _ = Draw.read_row(mut second, image.pixels + below * image.stride, image.width * 4)
+        if below < image.height {
+            let _ = Draw.read_row(mut second, image.pixels + below * image.stride, image.width * 4)
+        } else {
+            second = [0u32; 1025]
+        }
+        let dy = rad - std.num.min(j - py, py + height - 1 - j).to_f32() - 0.5
         let i = l
         while i < r {
             let n = std.num.min(r - i, 128).to_u64()
@@ -65,9 +88,11 @@ fn Canvas.sample(c: Canvas, image: Image, x: f64, y: f64, w: f64, h: f64) needs 
             while k < n {
                 let u = sample_index(i + k.to_i64() - px, width, image.width)
                 let sx = u >> 8
-                let next = std.num.min(sx + 1, image.width - 1)
-                let color = filtered(first[sx], first[next], second[sx], second[next], (u & 255).to_u32(), (v & 255).to_u32())
-                out[k] = blend(out[k], color, 255)
+                let next = sx + 1
+                let col = i + k.to_i64()
+                let dx = rad - std.num.min(col - px, px + width - 1 - col).to_f32() - 0.5
+                let edge = if dx > 0.0 && dy > 0.0 { (rad + 0.5 - (dx*dx + dy*dy).sqrt()).clamp(0.0,1.0) } else { 1.0f32 }
+                out[k] = filtered(first[sx], first[next], second[sx], second[next], (u & 255).to_u32(), (v & 255).to_u32(), out[k], edge)
                 k += 1
             }
             let _ = Draw.write_row(addr, out, n * 4)

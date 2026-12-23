@@ -41,6 +41,10 @@ shareable extern service Images {
     @objc("CGImageForProposedRect:context:hints:")
     fn cg_image(image: std.ffi.Ptr<u8>, mut bounds: Rect, context: u64, hints: u64) -> u64
     fn retain(id: u64) -> u64 = "CFRetain"
+    fn device_rgb() -> u64 = "CGColorSpaceCreateDeviceRGB"
+    fn image_context(data: u64, width: u64, height: u64, depth: u64, stride: u64, space: u64, format: u32) -> u64 = "CGBitmapContextCreate"
+    fn image_bytes(ctx: u64) -> u64 = "CGBitmapContextGetData"
+    fn unpack(ctx: u64, move bounds: Rect, image: u64) = "CGContextDrawImage"
     fn provider(image: u64) -> u64 = "CGImageGetDataProvider"
     fn copy_data(provider: u64) -> u64 = "CGDataProviderCopyData"
     fn bytes(data: u64) -> u64 = "CFDataGetBytePtr"
@@ -76,6 +80,7 @@ extern service Draw {
     fn length(run: u64) -> u64 = "CTRunGetGlyphCount"
     fn glyphs(run: u64, move range: Range, @ptr mut out: [u16]) = "CTRunGetGlyphs"
     fn positions(run: u64, move range: Range, @ptr mut out: [Point]) = "CTRunGetPositions"
+    fn glyph_bounds(font: u64, orientation: i32, @ptr glyphs: [u16], @ptr mut bounds: [Rect], count: u64) -> Rect = "CTFontGetBoundingRectsForGlyphs"
     fn font_draw(font: u64, @ptr glyphs: [u16], @ptr positions: [Point], count: u64, ctx: u64) = "CTFontDrawGlyphs"
     fn traits(font: u64) -> u32 = "CTFontGetSymbolicTraits"
     fn read_row(@ptr mut out: [u32], source: u64, bytes: u64) -> u64 = "memcpy"
@@ -89,6 +94,7 @@ extern service Draw {
     fn fill(ctx: u64, move r: Rect) = "CGContextFillRect"
     fn clear(ctx: u64, move r: Rect) = "CGContextClearRect"
     fn clip(ctx: u64, move r: Rect) = "CGContextClipToRect"
+    fn path_clip(ctx: u64) = "CGContextClip"
     fn clip_box(ctx: u64) -> Rect = "CGContextGetClipBoundingBox"
     fn save(ctx: u64) = "CGContextSaveGState"
     fn restore(ctx: u64) = "CGContextRestoreGState"
@@ -152,11 +158,11 @@ fn string(s: str) -> u64 needs { Images } {
 @derive(Copy)
 pub struct Canvas {
     priv ctx: u64
-    pub scale: f64
+    priv scale: f64
     priv data: u64
-    stride: u64
-    width: f64
-    height: f64
+    priv stride: u64
+    priv width: f64
+    priv height: f64
     priv scratch: u64
     priv scratch_data: u64
     pub smoothing: bool = true
@@ -191,6 +197,9 @@ pub fn begin(data: u64, width: u64, height: u64, stride: u64, scale: f64) -> Can
     Draw.quantize(ctx, false)
     Canvas { ctx: ctx, scratch: scratch, scratch_data: Draw.data(scratch), data: Draw.data(ctx), stride: stride, width: width.to_f64() / scale, height: height.to_f64() / scale, scale: scale }
 }
+
+/// Number of physical pixels per logical point for this surface.
+pub fn Canvas.device_scale(c: Canvas) -> f64 { c.scale }
 
 pub fn Canvas.end(c: Canvas) needs { Graphics } {
     Images.release(c.scratch)
