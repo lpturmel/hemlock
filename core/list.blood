@@ -1,0 +1,49 @@
+namespace hemlock
+
+/// Half-open row interval. An empty list always yields [0, 0).
+@derive(Copy, Eq)
+pub struct Span {
+    first: u32 = 0
+    end: u32 = 0
+}
+
+/// Negative elastic scroll reveals blank space above the first item.
+/// The bottom edge is exclusive even on an exact stride boundary.
+pub fn visible_rows(count: u32, offset: f32, viewport: f32, stride: f32, overscan: u32) -> Span {
+    interval(count, offset, offset + viewport, stride, overscan)
+}
+
+fn interval(count: u32, top: f32, bottom: f32, stride: f32, overscan: u32) -> Span {
+    if count == 0 || !(stride > 0.0 && bottom > top) {
+        return Span {}
+    }
+    let lo = row_index(top / stride, count, false)
+    let hi = row_index(bottom / stride, count, true)
+    Span {
+        first: lo - std.num.min(lo, overscan)
+        end: hi + std.num.min(count - hi, overscan)
+    }
+}
+
+fn row_index(coord: f32, count: u32, round_up: bool) -> u32 {
+    if !(coord > 0.0) { return 0 }
+    if coord.to_f64() >= count.to_f64() { return count }
+    let ix = coord.to_u32()
+    if round_up && ix.to_f32() < coord { ix + 1 } else { ix }
+}
+
+/// A single register carries the two 32-bit row boundaries through C.
+@export("hemlock_rows")
+pub fn rows_abi(count: u32, top: f32, bottom: f32, stride: f32) -> u64 {
+    let rows = interval(count, top, bottom, stride, 0)
+    (rows.first.to_u64() << 32) | rows.end.to_u64()
+}
+
+test "virtualize a million rows without walking them" {
+    assert visible_rows(1000000, 260000.0, 520.0, 26.0, 1) == Span {first: 9999, end: 10021}
+    assert visible_rows(10, -2.0, 22.0, 10.0, 0) == Span {first: 0, end: 2}
+    assert visible_rows(10, 10.5, 20.0, 10.0, 0) == Span {first: 1, end: 4}
+    assert visible_rows(2, 200.0, 30.0, 10.0, 0) == Span {first: 2, end: 2}
+    assert visible_rows(0, 0.0, 50.0, 10.0, 10) == Span {}
+    assert visible_rows(10, 0.0, 50.0, 0.0, 4) == Span {}
+}

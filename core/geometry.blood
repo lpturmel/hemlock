@@ -1,0 +1,82 @@
+namespace hemlock
+
+/// Edges in the host's coordinate system. Keep all rectangles in a pass
+/// in the same units. Painting uses open edges, picking uses closed edges.
+@repr(C) @derive(Copy)
+pub struct Rect {
+    left: f32 = 0.0
+    top: f32 = 0.0
+    right: f32 = 0.0
+    bottom: f32 = 0.0
+}
+
+pub fn Rect.xywh(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+pub fn Rect.contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+pub fn Rect.overlaps(a: Rect, b: Rect) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+pub fn Rect.union(a: Rect, b: Rect) -> Rect {
+    Rect {
+        left: if a.left < b.left { a.left } else { b.left }
+        top: if a.top < b.top { a.top } else { b.top }
+        right: if a.right > b.right { a.right } else { b.right }
+        bottom: if a.bottom > b.bottom { a.bottom } else { b.bottom }
+    }
+}
+
+/// The modal policy at a hit target. Set block to 1 to swallow all events
+/// below this node, 2 to let scroll through, 0 to continue bubbling.
+@repr(C) @derive(Copy)
+pub struct Target {
+    bounds: Rect
+    block: u32 = 0
+    id: u64
+}
+
+@derive(Copy)
+pub struct Hits {
+    hover: u32
+    total: u32
+}
+
+/// Traverse back to front. The count is exact even if the inline output
+/// buffer fills, so hosts can retry with a larger buffer only on overflow.
+pub fn pick(targets: [Target], x: f32, y: f32, mut ids: [u64]) -> Hits {
+    let total = 0u32
+    let hover = 0u32
+    let i = targets.len()
+    while i > 0 {
+        i -= 1
+        let t = targets[i]
+        if !t.bounds.contains(x, y) { continue }
+        if total.to_u64() < ids.len() { ids[total.to_u64()] = t.id }
+        total += 1
+        if t.block == 1 { break }
+        if t.block == 2 && hover == 0 { hover = total }
+    }
+    Hits { hover: if hover == 0 { total } else { hover }, total }
+}
+
+@export("hemlock_pick")
+pub fn pick_abi(targets: [Target], x: f32, y: f32, mut ids: [u64]) -> u64 {
+    let hit = pick(targets, x, y, mut ids)
+    (hit.hover.to_u64() << 32) | hit.total.to_u64()
+}
+
+test "overlays can block clicks while forwarding scroll" {
+    let b = Rect.xywh(0.0, 0.0, 5.0, 7.0)
+    let targets = [Target {bounds: b, id: 10}, Target {bounds: b, id: 11, block: 1},
+                   Target {bounds: b, id: 12, block: 2}, Target {bounds: b, id: 13}]
+    let ids = [0u64, 0, 0]
+    let h = pick(targets, 5.0, 7.0, mut ids)
+    assert h.total == 3 && h.hover == 2
+    assert ids[0] == 13 && ids[1] == 12 && ids[2] == 11
+    assert pick(targets, -1.0, 0.0, mut ids).total == 0
+}
