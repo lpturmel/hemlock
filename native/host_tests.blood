@@ -46,3 +46,44 @@ test "Foundation bridge round-trips Unicode titles and file URLs without a windo
         assert paths.len() == 1 && paths[0] == "/tmp/two words #1"
     }
 }
+
+test "resize drags anchor the opposite corner and enforce minimum size" {
+    let d = DragSize {
+        window:1, start:Rect { x:-300.0, y:30.0, w:900.0, h:560.0 }
+        x:-300.0, y:30.0, horizontal:-1, vertical:-1, min_w:800.0, min_h:500.0
+    }
+    let bigger = drag_target(d, -340.0, 20.0)
+    assert bigger.w == 940.0 && bigger.h == 570.0
+    assert bigger.x == -340.0 && bigger.y == 20.0
+    let smallest = drag_target(d, 30.0, 300.0)
+    assert smallest.w == 800.0 && smallest.h == 500.0
+    assert smallest.x == -200.0 && smallest.y == 90.0
+    assert handle_axis(10.0, 100.0) == 0 && handle_axis(98.0, 100.0) == 1
+    assert handle_axis(-1.0, 100.0) == -1 && handle_axis(-30.0, 100.0) == 0
+}
+
+test "live resizing reuses the Metal mapping and releases an oversized buffer" {
+    let initial = buffer_capacity(0, 4000000)
+    assert initial == 4000000
+    let grown = buffer_capacity(initial, 4010000)
+    assert grown > 4010000 && grown <= 4010000 + 524288
+    assert buffer_capacity(grown, 4020000) == grown
+    assert buffer_capacity(grown, 3800000) == grown
+    assert buffer_capacity(grown, 1000000) == 1000000
+}
+
+test "URL conversion preserves text and rejects URL schemes and embedded nulls" {
+    provide { Mac } {
+        let pool = Mac.push()
+        defer Mac.pop(pool)
+        let literal = "/tmp/déjà #1/100%20 \u{1f50e}?.txt"
+        let paths = paths_from(array_of(file_url(literal)))
+        // A file URL may use the file system's decomposed Unicode spelling.
+        assert paths.len() == 1
+        let normalized = get(ns_text(paths[0]), c"precomposedStringWithCanonicalMapping")
+        assert string_value(normalized) == literal
+        assert file_url("/tmp/no\u{0}name") == 0
+        let web = Mac.one(Mac.cls(c"NSURL"), Mac.sel(c"URLWithString:"), ns(c"https://example.com/item"))
+        assert paths_from(array_of(web)).is_empty()
+    }
+}

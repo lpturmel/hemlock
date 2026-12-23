@@ -72,6 +72,7 @@ pub fn poll(mut app: App, timeout: f64) -> Event needs { Mac } {
         0xffffffffffffffff, date, app.mode, 1)
     if e == 0 { return Event {} }
     let event = convert(e)
+    if resize_drag(mut app, event) { return Event {} }
     if event.kind == 1 || event.kind == 6 || event.kind == 2 {
         Mac.associate(app.id, Mac.sel(c"hemlockMouseEvent"), if event.kind == 2 { 0u64 } else { e }, 1)
     }
@@ -80,6 +81,6 @@ pub fn poll(mut app: App, timeout: f64) -> Event needs { Mac } {
     if event.kind != 10 && event.kind != 11 {
         set(app.id, c"sendEvent:", e)
     }
-    send(app.id, c"updateWindows")
+    if event.kind != 5 && event.kind != 6 && event.kind != 22 { send(app.id, c"updateWindows") }
     event
 }

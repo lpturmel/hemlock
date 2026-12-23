@@ -47,6 +47,7 @@ fn blend(dst: u32, color: u32, coverage: u32) -> u32 {
 /// Positions are in points. The source and destination extent is size pixels.
 /// Ill-sized buffers draw nothing. Non-hexadecimal nibbles decode as zero.
 pub fn Canvas.mask(c: Canvas, hex: str, x: f32, y: f32, size: u32, color: u32) needs { Graphics } {
+    if !hex.is_empty() && hex.byte(0) == 33 { c.packed_mask(hex, x, y, size, color); return }
     if size == 0 || size > 8192 || hex.len() != size.to_u64() * size.to_u64() * 2 { return }
     let clip = c.clip_pixels()
     let ox = (x.to_f64() * c.scale).round().to_i64()

@@ -1,0 +1,67 @@
+namespace hemlock.native
+
+// Dragging an AppKit resize handle normally runs a nested tracking loop
+// inside sendEvent:. Capture edge drags so the main loop can lay out, paint
+// and drain completed work between consecutive positions.
+priv struct DragSize {
+    window: u64 = 0
+    start: Rect = Rect {}
+    x: f64 = 0.0
+    y: f64 = 0.0
+    horizontal: i32 = 0
+    vertical: i32 = 0
+    min_w: f64 = 0.0
+    min_h: f64 = 0.0
+}
+
+priv fn handle_axis(position: f64, length: f64) -> i32 {
+    if position < -5.0 || position > length + 5.0 { 0 }
+    else if position < 4.0 { -1 }
+    else if position >= length - 4.0 { 1 }
+    else { 0 }
+}
+
+priv fn drag_target(d: DragSize, x: f64, y: f64) -> Rect {
+    let r = d.start
+    let w = r.w + (x - d.x).round() * d.horizontal.to_f64()
+    let h = r.h + (y - d.y).round() * d.vertical.to_f64()
+    if d.horizontal != 0 { r.w = std.num.max(d.min_w, w) }
+    if d.vertical != 0 { r.h = std.num.max(d.min_h, h) }
+    if d.horizontal < 0 { r.x += d.start.w - r.w }
+    if d.vertical < 0 { r.y += d.start.h - r.h }
+    r
+}
+
+priv fn resize_drag(mut app: App, event: Event) -> bool needs { Mac } {
+    let id = event.window
+    if event.kind == 1 {
+        app.tracking = DragSize {}
+        if id == 0 || event.clicks > 1 || app.capture { return false }
+        let bounds = frame(id)
+        let horizontal = handle_axis(event.x, bounds.w)
+        let vertical = handle_axis(bounds.h - event.y, bounds.h)
+        if horizontal == 0 && vertical == 0 { return false }
+        let style = get(id, c"styleMask")
+        if (style & (8 | 16384)) != 8 || get(id, c"delegate") != app.delegate_id { return false }
+        let minimum = Mac.point(id, Mac.sel(c"minSize"))
+        app.tracking = DragSize {
+            window:id, start:bounds, x:bounds.x + event.x, y:bounds.y + bounds.h - event.y
+            min_w:std.num.max(128.0, minimum.x), min_h:std.num.max(72.0, minimum.y)
+            horizontal, vertical
+        }
+        if !flag(id, c"isKeyWindow") { set(id, c"makeKeyAndOrderFront:", 0) }
+        return true
+    }
+    if app.tracking.window == 0 { return false }
+    if event.kind == 2 {
+        app.tracking = DragSize {}
+        return true
+    }
+    if event.kind != 6 || id != app.tracking.window { return false }
+    let current = frame(id)
+    let changed = drag_target(app.tracking, current.x + event.x, current.y + current.h - event.y)
+    if current.w != changed.w || current.h != changed.h {
+        Mac.place(id, Mac.sel(c"setFrame:display:"), changed, 1)
+    }
+    true
+}

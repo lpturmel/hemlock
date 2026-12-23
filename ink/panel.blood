@@ -1,65 +1,21 @@
 namespace hemlock.ink
 
-// Panels use straight colors until both the one-point stroke and fill have
-// been combined. Apply shape coverage once. Two independent antialiased paths
-// leave a dark seam where the outside corner crosses a translucent border.
+// Shape coverage is sampled at pixel centers. Fill and stroke are separate
+// passes against the same BGRA8 destination, so each rounds once before
+// the next one sees its result. This matters most on translucent corners.
 @derive(Copy)
 priv struct Paint {
-    r: f32
-    g: f32
-    b: f32
-    a: f32
+    color: u32
+    opacity: f32
 }
 
 priv fn paint_of(color: u32, percent: bool) -> Paint {
-    let opacity = (color & 255).to_f32() / 255.0
-    if percent { opacity = (opacity * 100.0).round() / 100.0 }
-    Paint {
-        r:(color >> 24).to_f32()
-        g:((color >> 16) & 255).to_f32()
-        b:((color >> 8) & 255).to_f32()
-        a:opacity
-    }
+    let alpha = (color & 255).to_f32() / 255.0
+    Paint { color, opacity: if percent { (alpha * 100.0).round() / 100.0 } else { alpha } }
 }
 
-priv fn byte_of(x: f32) -> u32 {
-    x.round_ties_even().to_u32()
-}
-
-priv fn Paint.packed(p: Paint) -> u32 {
-    (byte_of(p.r) << 24) | (byte_of(p.g) << 16) | (byte_of(p.b) << 8) | byte_of(p.a * 255.0)
-}
-
-priv fn Paint.mix(a: Paint, b: Paint, t: f32) -> Paint {
-    if t >= 1.0 { return b }
-    if t <= 0.0 { return a }
-    Paint {
-        r:a.r + (b.r - a.r) * t
-        g:a.g + (b.g - a.g) * t
-        b:a.b + (b.b - a.b) * t
-        a:a.a + (b.a - a.a) * t
-    }
-}
-
-priv fn Paint.stroke(p: Paint, edge: Paint) -> Paint {
-    if edge.a <= 0.0 { return p }
-    let a = edge.a + p.a * (1.0 - edge.a)
-    let out = p.mix(edge, edge.a / a)
-    out.a = a
-    out
-}
-
-// The shared buffer is BGRA8 on little-endian Apple silicon. Colors use
-// source-alpha interpolation with saturating additive alpha in the buffer.
 priv fn Paint.apply(p: Paint, dst: u32, coverage: f32) -> u32 {
-    let a = p.a * coverage
-    if a <= 0.0 { return dst }
-    let back = 1.0f32 - a
-    let r = byte_of(p.r * a + ((dst >> 16) & 255).to_f32() * back)
-    let g = byte_of(p.g * a + ((dst >> 8) & 255).to_f32() * back)
-    let b = byte_of(p.b * a + (dst & 255).to_f32() * back)
-    let alpha = std.num.min(255u32, (dst >> 24) + byte_of(255.0 * a))
-    (alpha << 24) | (r << 16) | (g << 8) | b
+    blend_f(dst, p.color, p.opacity * coverage)
 }
 
 @derive(Copy)
@@ -77,8 +33,9 @@ priv fn Panel.compose(panel: Panel, x: f32, y: f32, dst: u32) -> u32 {
         else { std.num.min(x, y) }
     if depth <= -0.5 { return dst }
     let coverage = std.num.min(depth + 0.5, 1.0)
-    let paint = panel.fill.mix(panel.stroke, panel.thickness + 0.5 - depth)
-    paint.apply(dst, coverage)
+    let inner = (panel.thickness + 0.5 - depth).clamp(0.0, 1.0)
+    let pixel = panel.fill.apply(dst, coverage)
+    panel.stroke.apply(pixel, coverage * inner)
 }
 
 // Work in physical pixel space, clipped to valid rows before accessing the
@@ -112,12 +69,41 @@ priv fn Panel.corner(panel: Panel, c: Canvas, clip: Clip, ox: i64, oy: i64,
     }
 }
 
-priv fn Canvas.band(c: Canvas, x: i64, y: i64, w: i64, h: i64) needs { Graphics } {
+// Opaque spans can be painted in bulk. Translucent spans need the same
+// additive-alpha rule as the corner samples when the window is transparent.
+priv fn Panel.band(p: Panel, c: Canvas, clip: Clip, x: i64, y: i64, w: i64, h: i64,
+    edge: bool) needs { Graphics } {
     if w < 1 || h < 1 { return }
-    Draw.fill(c.ctx, Rect {
-        x:x.to_f64() / c.scale, y:y.to_f64() / c.scale
-        w:w.to_f64() / c.scale, h:h.to_f64() / c.scale
-    })
+    if p.fill.opacity >= 1.0 || (edge && p.stroke.opacity >= 1.0) {
+        Draw.fill(c.ctx, Rect {
+            x:x.to_f64() / c.scale, y:y.to_f64() / c.scale
+            w:w.to_f64() / c.scale, h:h.to_f64() / c.scale
+        })
+        return
+    }
+    let left = std.num.max(x, clip.left)
+    let end = std.num.min(x + w, clip.right)
+    if left >= end { return }
+    let bottom = std.num.min(y + h, clip.bottom)
+    let j = std.num.max(y, clip.top)
+    let row = [0u32; 128]
+    while j < bottom {
+        let i = left
+        while i < end {
+            let n = std.num.min(128i64, end - i).to_u64()
+            let ptr = c.address(i, j)
+            let _ = Draw.read_row(mut row, ptr, n * 4)
+            let k = 0u64
+            while k < n {
+                let pixel = p.fill.apply(row[k], 1.0)
+                row[k] = if edge { p.stroke.apply(pixel, 1.0) } else { pixel }
+                k += 1
+            }
+            let _ = Draw.write_row(ptr, row, n * 4)
+            i += n.to_i64()
+        }
+        j += 1
+    }
 }
 
 /// Paint a rounded panel with a one-point inside border using RRGGBBAA
@@ -135,33 +121,91 @@ pub fn Canvas.panel(c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, bg: 
     let clip = c.clip_pixels()
     if left >= clip.right || top >= clip.bottom || right <= clip.left || bottom <= clip.top { return }
     let fill = paint_of(bg, c.percent_alpha)
-    let stroke = fill.stroke(paint_of(border, c.percent_alpha))
+    let stroke = paint_of(border, c.percent_alpha)
     let thickness = if (border & 255) == 0 { 0i64 } else { c.scale.round().to_i64() }
     let r = std.num.min(std.num.max(radius * c.scale.to_f32(), 0.0f32), short.to_f32() * 0.5)
     let n = std.num.min(std.num.max(thickness, r.ceil().to_i64()), short / 2)
-    if short <= thickness * 2 {
-        c.color(stroke.packed(), false)
-        c.band(left, top, width, height)
-        return
-    }
-    if fill.a > 0.0 {
-        c.color(bg, false)
-        c.band(left + thickness, top + n, width - thickness * 2, height - n * 2)
-        c.band(left + n, top + thickness, width - n * 2, n - thickness)
-        c.band(left + n, bottom - n, width - n * 2, n - thickness)
+    let p = Panel { fill, stroke, radius:r, thickness:thickness.to_f32() }
+    if fill.opacity > 0.0 && short > thickness * 2 {
+        if fill.opacity >= 1.0 { c.color(bg | 255, false) }
+        p.band(c, clip, left + thickness, top + n, width - thickness * 2, height - n * 2, false)
+        p.band(c, clip, left + n, top + thickness, width - n * 2, n - thickness, false)
+        p.band(c, clip, left + n, bottom - n, width - n * 2, n - thickness, false)
     }
     if thickness != 0 {
-        c.color(stroke.packed(), false)
-        c.band(left, top + n, thickness, height - n * 2)
-        c.band(right - thickness, top + n, thickness, height - n * 2)
-        c.band(left + n, top, width - n * 2, thickness)
-        c.band(left + n, bottom - thickness, width - n * 2, thickness)
+        if fill.opacity >= 1.0 || stroke.opacity >= 1.0 {
+            let solid = stroke.apply(fill.apply(0, 1.0), 1.0)
+            c.color((solid << 8) | 255, false)
+        }
+        if short <= thickness * 2 {
+            p.band(c, clip, left, top + n, width, height - n * 2, true)
+            p.band(c, clip, left + n, top, width - n * 2, n, true)
+            p.band(c, clip, left + n, bottom - n, width - n * 2, n, true)
+        } else {
+            p.band(c, clip, left, top + n, thickness, height - n * 2, true)
+            p.band(c, clip, right - thickness, top + n, thickness, height - n * 2, true)
+            p.band(c, clip, left + n, top, width - n * 2, thickness, true)
+            p.band(c, clip, left + n, bottom - thickness, width - n * 2, thickness, true)
+        }
     }
     if n > 0 {
-        let p = Panel { fill, stroke, radius:r, thickness:thickness.to_f32() }
         p.corner(c, clip, left, top, n, false, false)
         p.corner(c, clip, right - n, top, n, true, false)
         p.corner(c, clip, left, bottom - n, n, false, true)
         p.corner(c, clip, right - n, bottom - n, n, true, true)
+    }
+}
+
+test "an opaque card has identical mirrored corners and a one-point inner stroke" {
+    provide { Graphics } {
+        let c = begin(0, 32, 24, 128, 1.0)
+        defer c.end()
+        c.percent_alpha = true
+        c.fill(0.0, 0.0, 32.0, 24.0, 0.0, 0x1c1c1fff)
+        c.panel(0.0, 0.0, 32.0, 24.0, 8.0, 0x26262bff, 0xffffff14)
+        assert c.pixel(0, 0) == 0xff1c1c1f
+        assert c.pixel(12, 0) == 0xff37373c
+        assert c.pixel(12, 1) == 0xff26262b
+        assert c.pixel(0, 5) != c.pixel(0, 0) && c.pixel(0, 5) != c.pixel(0, 8)
+        for y in 0..8 {
+            for x in 0..8 {
+                let i = x.to_i64()
+                let j = y.to_i64()
+                let a = c.pixel(i, j)
+                assert a == c.pixel(31 - i, j)
+                assert a == c.pixel(i, 23 - j)
+                assert a == c.pixel(31 - i, 23 - j)
+            }
+        }
+    }
+}
+
+test "fractional radius, odd extents and a clipped retina panel preserve exterior pixels" {
+    provide { Graphics } {
+        let c = begin(0, 24, 24, 96, 2.0)
+        defer c.end()
+        c.clear()
+        c.clip(1.5, 2.0, 9.0, 9.0)
+        c.panel(-0.5, 1.0, 12.5, 10.5, 3.5, 0x112233ff, 0xff2277ff)
+        c.restore()
+        assert c.pixel(2, 8) == 0 && c.pixel(3, 8) == 0xff112233
+        assert c.pixel(16, 3) == 0 && c.pixel(16, 4) == 0xff112233
+        assert c.pixel(10, 20) == 0xff112233 && c.pixel(10, 21) == 0xffff2277
+        assert c.pixel(10, 22) == 0 && c.pixel(21, 10) == 0
+    }
+}
+
+test "translucent fill and stroke use independent coverage and saturating alpha" {
+    provide { Graphics } {
+        let c = begin(0, 23, 23, 96, 1.0)
+        defer c.end()
+        c.clear()
+        c.panel(0.0, 0.0, 23.0, 23.0, 0.0, 0x0000ff40, 0)
+        c.panel(0.0, 0.0, 23.0, 23.0, 5.5, 0xff000080, 0x00ff0040)
+        assert c.pixel(0, 0) == 0x40000040
+        assert c.pixel(11, 11) == 0xc0800020
+        assert c.pixel(11, 0) == 0xff604018
+        assert c.pixel(11, 0) == c.pixel(0, 11)
+        assert c.pixel(4, 0) == c.pixel(0, 4)
     }
 }
