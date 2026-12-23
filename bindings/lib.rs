@@ -152,15 +152,19 @@ impl DisplayList {
     /// Returns the stable submission ID of this draw.
     pub fn push(&mut self, draw: Draw) -> u32 {
         let id = u32::try_from(self.len()).expect("too many commands");
+        self.steps.clear();
+        self.batches.clear();
         self.draws.push(draw);
         id
     }
     pub fn draws(&self) -> &[Draw] {
         &self.draws
     }
+    /// Empty until the current command stream is successfully finished.
     pub fn steps(&self) -> &[Step] {
         &self.steps
     }
+    /// Empty until the current command stream is successfully finished.
     pub fn batches(&self) -> &[Batch] {
         &self.batches
     }
@@ -225,6 +229,33 @@ mod tests {
     }
 
     #[test]
+    fn invalid_or_incomplete_frames_have_no_schedule() {
+        let mut list = DisplayList::default();
+        list.push(Draw::default());
+        list.finish().unwrap();
+        assert_eq!(list.batches().len(), 1);
+        list.push(Draw {
+            kind: PUSH_LAYER,
+            ..Draw::default()
+        });
+        assert!(list.steps().is_empty() && list.batches().is_empty());
+        assert!(list.finish().is_err());
+        assert!(list.steps().is_empty() && list.batches().is_empty());
+        list.push(Draw {
+            kind: POP_LAYER,
+            ..Draw::default()
+        });
+        list.finish().unwrap();
+        assert_eq!(list.steps().len(), 3);
+        list.push(Draw {
+            kind: 9,
+            ..Draw::default()
+        });
+        assert!(list.finish().is_err());
+        assert!(list.steps().is_empty() && list.batches().is_empty());
+    }
+
+    #[test]
     fn depth_slots_and_batches_match_brute_force() {
         let mut seed = 7331u32;
         let mut rand = || {
@@ -263,7 +294,11 @@ mod tests {
                 list.push(Draw {
                     bounds: b,
                     kind: rand() % 7,
-                    tile: rand() % 10,
+                    tile: if n % 2 == 0 {
+                        rand() % 10
+                    } else {
+                        rand().rotate_left(13)
+                    },
                     texture: rand() % 3,
                 });
             }

@@ -35,3 +35,52 @@ test "reject unmatched layer and short workspaces" {
     let extra = [d[0], d[0]]
     assert plan(extra, mut s, mut c, mut b).is_none()
 }
+
+test "stable across all nine radix digits, ties and the small sort threshold" {
+    let draws = [Draw { bounds: Rect {}, kind: 4 }; 160]
+    let steps = [Step {}; 160]
+    let cells = [Cell {}; 160]
+    let depths = [0xffffffffu32, 0x20000000, 0x100000, 0x2000, 32, 31, 1, 1]
+    let tiles = [0x01000000u32, 255, 0xffffffff, 0x10000, 0xff000000, 0x100, 0, 255]
+    for i in 0u64..160u64 {
+        steps[i].depth = depths[i % 8]
+        draws[i].tile = tiles[(i / 8) % 8]
+        draws[i].kind = if i % 9 == 0 { 5 } else { 4 }
+    }
+    for n in [0u64, 1, 2, 23, 24, 25, 26, 160] {
+        let allocations = std.perf.heap_allocs()
+        let used = sort_draws(draws[0..n], steps, mut cells)
+        assert used == n && std.perf.heap_allocs() == allocations
+        // Independent rank oracle, including the submission index as the final tie breaker.
+        for i in 0u64..n {
+            let rank = 0u64
+            for j in 0u64..n {
+                if steps[j].depth != steps[i].depth {
+                    if steps[j].depth < steps[i].depth { rank += 1 }
+                } else if draws[j].kind != draws[i].kind {
+                    if draws[j].kind < draws[i].kind { rank += 1 }
+                } else if draws[j].tile != draws[i].tile {
+                    if draws[j].tile < draws[i].tile { rank += 1 }
+                } else if j < i { rank += 1 }
+            }
+            assert cells[rank].index == i.to_u32()
+        }
+    }
+}
+
+test "duplicate glyphs retain submission order even across texture splits" {
+    let draws = [Draw { bounds: Rect.xywh(1.0, 1.0, 1.0, 1.0), kind: 4, tile: 0xff00ff00 }; 66]
+    let steps = [Step {}; 66]
+    let cells = [Cell {}; 66]
+    let runs = [Batch {}; 66]
+    draws[0].kind = 7
+    draws[65].kind = 8
+    for i in 1u64..65u64 { draws[i].texture = (i % 2).to_u32() }
+    let allocations = std.perf.heap_allocs()
+    let count = plan(draws, mut steps, mut cells, mut runs)
+    assert count == Option.Some(64u32) && std.perf.heap_allocs() == allocations
+    for i in 1u64..65u64 {
+        assert steps[i].depth == 1 && steps[i].slot == (i - 1).to_u32()
+        assert runs[i - 1] == Batch { kind: 4, first: steps[i].slot, end: i.to_u32() }
+    }
+}
