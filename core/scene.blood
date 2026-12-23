@@ -77,44 +77,86 @@ fn before(draws: [Draw], steps: [Step], a: u32, b: u32) -> bool {
     draws[i].tile < draws[j].tile
 }
 
-// Stable merge of draw indices. We can reuse the spatial index now that
-// depths are final. Skip a pair of runs when they are already in order.
+// The key has 67 bits: [depth:32][pipeline:3][tile:32]. Keep the high three
+// bits of depth even when a u64 would be too small for the combined key.
+@inline(always)
+fn digit(draws: [Draw], steps: [Step], id: u32, shift: u32) -> u64 {
+    let i = id.to_u64()
+    if shift < 32 { return ((draws[i].tile >> shift) & 255u32).to_u64() }
+    if shift == 32 { return (((steps[i].depth & 31u32) << 3) | draws[i].kind).to_u64() }
+    ((steps[i].depth >> (shift - 35u32)) & 255u32).to_u64()
+}
+
+// Stable byte-wise radix passes over indices. Reuse the spatial index once
+// depths are final. Only the 256 counters need additional stack storage.
 fn sort_draws(draws: [Draw], steps: [Step], mut cells: [Cell]) -> u64 {
     let n = 0u64
+    let first_tile = 0u32
+    let first_order = 0u64
+    let tiles = 0u32
+    let orders = 0u64
     for i in 0..draws.len() {
-        if draws[i].kind < 7 {
-            cells[n].index = i.to_u32()
-            n += 1
-        }
+        if draws[i].kind >= 7 { continue }
+        cells[n].index = i.to_u32()
+        let tile = draws[i].tile
+        let order = (steps[i].depth.to_u64() << 3) | draws[i].kind.to_u64()
+        if n == 0 { first_tile = tile; first_order = order }
+        tiles = tiles | (tile ^ first_tile)
+        orders = orders | (order ^ first_order)
+        n += 1
     }
-    let width = 1u64
-    while width < n {
-        let base = 0u64
-        while base + width < n {
-            let mid = base + width
-            let end = std.num.min(mid + width, n)
-            if before(draws, steps, cells[mid].index, cells[mid-1].index) {
-                let left = base
-                let right = mid
-                for k in base..end {
-                    if right < end && (left == mid || before(draws, steps, cells[right].index, cells[left].index)) {
-                        let v = cells[right].index
-                        cells[k].peak = v
-                        right += 1
-                    } else {
-                        let v = cells[left].index
-                        cells[k].peak = v
-                        left += 1
-                    }
-                }
-                for k in base..end {
-                    let v = cells[k].peak
-                    cells[k].index = v
-                }
+    if tiles == 0 && orders == 0 { return n }
+    // For tiny windows shifting a few indices costs less than a histogram.
+    if n <= 24 {
+        for i in 1u64..n {
+            let id = cells[i].index
+            let j = i
+            while j > 0 && before(draws, steps, id, cells[j-1].index) {
+                let prior = cells[j-1].index
+                cells[j].index = prior
+                j -= 1
             }
-            base = end
+            cells[j].index = id
         }
-        width *= 2
+        return n
+    }
+
+    // A byte common to all draws cannot affect ordering. In typical text
+    // runs just the low tile and low (depth, pipeline) bytes vary.
+    let in_peak = false
+    let shift = 0u32
+    while shift < 72 {
+        let varies = if shift < 32 { (tiles >> shift) & 255u32 != 0 }
+                     else { (orders >> (shift - 32u32).to_u64()) & 255u64 != 0 }
+        if varies {
+            let bins = [0u32; 256]
+            for j in 0..n {
+                let id = if in_peak { cells[j].peak } else { cells[j].index }
+                let d = digit(draws, steps, id, shift)
+                bins[d] += 1
+            }
+            let sum = 0u32
+            for k in 0u64..256u64 {
+                let size = bins[k]
+                bins[k] = sum
+                sum += size
+            }
+            for j in 0..n {
+                let id = if in_peak { cells[j].peak } else { cells[j].index }
+                let d = digit(draws, steps, id, shift)
+                let slot = bins[d].to_u64()
+                bins[d] += 1
+                if in_peak { cells[slot].index = id } else { cells[slot].peak = id }
+            }
+            in_peak = !in_peak
+        }
+        shift += 8
+    }
+    if in_peak {
+        for j in 0..n {
+            let id = cells[j].peak
+            cells[j].index = id
+        }
     }
     n
 }

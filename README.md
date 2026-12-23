@@ -17,7 +17,7 @@ blood test
 blood run swatch.main
 ```
 
-The desktop package uses Blood's `ui` and `ui.app` for windowing, layout, text and platform rendering. The core below also works independently in hosts that already supply those facilities. The desktop tests exercise a warmed million-row list, including an assertion that a repeated redraw allocates nothing on the Blood heap. That assertion covers the headless list fixture, not every native application.
+The desktop package uses Blood's `ui` and `ui.app` for windowing, layout, text and platform rendering. The core below also works independently in hosts that already supply those facilities. The desktop tests exercise a warmed million-row list, including an assertion that a repeated redraw allocates nothing on the Blood heap. That assertion covers the headless list fixture.
 
 ## Core
 
@@ -48,5 +48,7 @@ kind    meaning
 ```
 
 Call `hemlock.plan(draws, mut steps, mut cells, mut batches)` with one slot per command in each buffer. On success use the first returned number of batches. For each ordinary draw at index i, move its payload to `steps[i].slot` within that pipeline. Draw each batch's `first..end` in the returned order. Keep the arrays for the next frame. The planner borrows 44 bytes of scratch and output per command, with a 28-byte input record. Texture data and GPU structs stay host-side.
+
+The planner reuses the overlap index as scratch space for a stable radix sort. It skips bytes shared by every key, uses one 1 KiB stack histogram, and switches to insertion sort at 24 draws or fewer. Each key keeps all 32 bits of depth, three bits of pipeline and 32 bits of tile. Appending a new draw invalidates the previous schedule. Call `finish()` before reading steps or batches in Rust.
 
 The C entry point `hemlock_plan` returns the number of batches plus one, reserving zero for failure. `hemlock_rows` and `hemlock_pick` return two packed 32-bit counts, high word first. The optional Rust bindings in [bindings](bindings/lib.rs) manage these buffers and invoke the installed Blood compiler during Cargo builds. Run `cargo test` to check the ABI, deep hit chains and the planner against an independent quadratic overlap oracle and a stable reference sort. The core has no Rust dependencies.
