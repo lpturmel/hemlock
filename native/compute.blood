@@ -52,11 +52,13 @@ priv fn app_pipeline(app: App, shader: str) -> u64 needs { Mac } {
         return get(Mac.association(owner, value), c"retain")
     }
     let pipeline = make_pipeline(app.device, source)
-    if pipeline != 0 {
-        Mac.associate(owner, key, source, 1)
-        Mac.associate(owner, value, pipeline, 1)
-    }
+    if pipeline != 0 { cache_pipeline(owner, source, pipeline) }
     pipeline
+}
+
+priv fn cache_pipeline(owner: u64, source: u64, pipeline: u64) needs { Mac } {
+    Mac.associate(owner, Mac.sel(c"hemlockKernelSource"), source, 1)
+    Mac.associate(owner, Mac.sel(c"hemlockComputePipeline"), pipeline, 1)
 }
 
 /// Create a window for a compute renderer. The kernel writes directly into

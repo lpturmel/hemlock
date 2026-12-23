@@ -1,0 +1,92 @@
+namespace hemlock.native
+
+// Keep the AppKit host on its original thread. Only the Foundation and
+// Metal calls used while preparing immutable pipeline objects are shared.
+pub bundle Compiler = { Compile }
+
+shareable extern service Compile {
+    fn device() -> u64 = "MTLCreateSystemDefaultDevice"
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn pop(token: u64) = "objc_autoreleasePoolPop"
+    fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn string(alloc: u64, source: [u8], encoding: u32, external: bool) -> u64 = "CFStringCreateWithBytes"
+    fn get(obj: u64, sel: u64) -> u64 = "objc_msgSend"
+    fn send(obj: u64, sel: u64) = "objc_msgSend"
+    fn set(obj: u64, sel: u64, arg: u64) = "objc_msgSend"
+    fn flag(obj: u64, sel: u64, arg: u8) = "objc_msgSend"
+    fn one(obj: u64, sel: u64, arg: u64) -> u64 = "objc_msgSend"
+    fn library(device: u64, sel: u64, source: u64, options: u64, error: u64) -> u64 = "objc_msgSend"
+    fn pipeline(device: u64, sel: u64, kernel: u64, error: u64) -> u64 = "objc_msgSend"
+}
+
+/// Owning, single-use handoff from a scoped task. Installation consumes the
+/// object, including an unsuccessful preparation. Discard if startup aborts.
+pub linear struct PreparedGPU {
+    priv source: u64
+    priv pipeline: u64
+}
+
+priv fn compile_string(text: str) -> u64 needs { Compiler } {
+    let bytes = std.bytes.of_str(text)
+    Compile.string(0, bytes.view_of(), 0x08000100, false)
+}
+
+priv fn drop_compiled(obj: u64) needs { Compiler } {
+    Compile.send(obj, Compile.sel(c"release"))
+}
+
+/// Compile without touching the App, its cache or the window's device.
+/// Failure leaves the cache untouched and open_gpu retries synchronously.
+pub fn prepare_gpu(shader: str) -> PreparedGPU needs { Compiler } {
+    if shader.is_empty() { return PreparedGPU { source:0, pipeline:0 } }
+    let pool = Compile.pool()
+    defer Compile.pop(pool)
+    let device = Compile.device()
+    if device == 0 { return PreparedGPU { source:0, pipeline:0 } }
+    defer drop_compiled(device)
+    let source = compile_string(shader)
+    if source == 0 { return PreparedGPU { source:0, pipeline:0 } }
+    let options = Compile.get(Compile.cls(c"MTLCompileOptions"), Compile.sel(c"new"))
+    defer drop_compiled(options)
+    if Compile.one(options, Compile.sel(c"respondsToSelector:"), Compile.sel(c"setMathMode:")) != 0 {
+        Compile.set(options, Compile.sel(c"setMathMode:"), 0)
+        Compile.set(options, Compile.sel(c"setMathFloatingPointFunctions:"), 1)
+    } else {
+        Compile.flag(options, Compile.sel(c"setFastMathEnabled:"), 0)
+    }
+    let library = Compile.library(device, Compile.sel(c"newLibraryWithSource:options:error:"), source, options, 0)
+    defer drop_compiled(library)
+    let name = compile_string("hemlock_frame")
+    defer drop_compiled(name)
+    let kernel = Compile.one(library, Compile.sel(c"newFunctionWithName:"), name)
+    defer drop_compiled(kernel)
+    let pipeline = if kernel == 0 { 0u64 } else {
+        Compile.pipeline(device, Compile.sel(c"newComputePipelineStateWithFunction:error:"), kernel, 0)
+    }
+    if Compile.get(pipeline, Compile.sel(c"maxTotalThreadsPerThreadgroup")) < TILE * TILE {
+        drop_compiled(source)
+        drop_compiled(pipeline)
+        return PreparedGPU { source:0, pipeline:0 }
+    }
+    PreparedGPU { source, pipeline }
+}
+
+/// Discard a prepared pipeline if no App will consume it.
+pub fn discard_gpu(move prepared: PreparedGPU) needs { Compiler } {
+    let PreparedGPU { source, pipeline } = prepared
+    drop_compiled(source)
+    drop_compiled(pipeline)
+}
+
+/// Install on the main thread only, with the exact Metal device used by
+/// this App. A false result permits the ordinary open_gpu path to retry.
+pub fn install_gpu(app: App, move prepared: PreparedGPU) -> bool needs { Mac } {
+    let PreparedGPU { source, pipeline } = prepared
+    defer send(source, c"release")
+    defer send(pipeline, c"release")
+    if pipeline == 0 || app.delegate_id == 0 || app.device == 0 || Mac.main_thread() == 0 { return false }
+    if get(pipeline, c"device") != app.device { return false }
+    cache_pipeline(app.delegate_id, source, pipeline)
+    true
+}
