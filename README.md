@@ -53,7 +53,7 @@ assert range.first == 1 && range.end == 7 && range.contains(6)
 
 In Hemlock Desktop, hold Shift with ↑, ↓, Home, End, Page Up or Page Down to extend a selection. `list.selected` tracks the moving endpoint. `list.selected_range()` includes the offscreen rows. The row callback receives the selection state for that row. Programmatic actions can set `ListEvent.extend` to true.
 
-Rust callers use `Navigation`, `navigate` and `selection_range` with `usize` indices and an item count that fits in `u32`. For direct C calls, `hemlock_navigate` accepts operation codes 0 through 3 for Items, Rows, First and Last respectively. Its optional cursor and return value encode a present index as index plus one, reserving zero for absence. `hemlock_selection_range` uses that encoding for the optional anchor. It accepts a zero-based target and returns the zero-based first and exclusive end in the high and low halves of a `uint64_t`.
+For direct C calls, `hemlock_navigate` accepts operation codes 0 through 3 for Items, Rows, First and Last respectively. Its optional cursor and return value encode a present index as index plus one, reserving zero for absence. `hemlock_selection_range` uses that encoding for the optional anchor. It accepts a zero-based target and returns the zero-based first and exclusive end in the high and low halves of a `uint64_t`.
 
 ## Display lists
 
@@ -68,6 +68,14 @@ kind    meaning
 
 Call `hemlock.plan(draws, mut steps, mut cells, mut batches)` with one slot per command in each buffer. On success use the first returned number of batches. For each ordinary draw at index i, move its payload to `steps[i].slot` within that pipeline. Draw each batch's `first..end` in the returned order. Keep the arrays for the next frame. The planner borrows 44 bytes of scratch and output per command, with a 28-byte input record. Texture data and GPU structs stay host-side.
 
-The planner reuses the overlap index as scratch space for a stable radix sort. It skips bytes shared by every key, uses one 1 KiB stack histogram, and switches to insertion sort at 24 draws or fewer. Each key keeps all 32 bits of depth, three bits of pipeline and 32 bits of tile. Appending a new draw invalidates the previous schedule. Call `finish()` before reading steps or batches in Rust.
+The planner reuses the overlap index as scratch space for a stable radix sort. It skips bytes shared by every key, uses one 1 KiB stack histogram, and switches to insertion sort at 24 draws or fewer. Each key keeps all 32 bits of depth, three bits of pipeline and 32 bits of tile. Appending a new draw invalidates the previous schedule.
 
-The C entry point `hemlock_plan` returns the number of batches plus one, reserving zero for failure. `hemlock_rows` and `hemlock_pick` return two packed 32-bit counts, high word first. The optional Rust bindings in [bindings](bindings/lib.rs) manage these buffers and invoke the installed Blood compiler during Cargo builds. Run `cargo test` to check the ABI, deep hit chains and the planner against an independent quadratic overlap oracle and a stable reference sort. The core has no Rust dependencies.
+The C entry point `hemlock_plan` returns the number of batches plus one, reserving zero for failure. `hemlock_rows` and `hemlock_pick` return two packed 32-bit counts, high word first.
+
+## Elements and focus
+
+Use one `hemlock.Elements` per window. Call `begin(width, height)` on redraw, add elements in paint order, and surround nested viewports with `push_clip` and `pop_clip`. Only visible elements participate in focus traversal. Calling `route(x, y)` returns the frontmost target and enclosing scroll handler independently. Storage is reused on the next frame.
+
+`hemlock.Selection` represents a range with sparse toggles. `all(n)` and extending a selection across millions of items take constant space. Use `select(n, row, .Toggle)` for independent additions or removals and `step(n, direction, extend)` for keyboard movement. Clear the selection or reconcile it by identity when the data changes.
+
+The optional Cargo bridge was retired after 0.1. Consumers pinned to commit `4731dfa` can continue to use that revision.

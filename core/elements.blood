@@ -1,0 +1,162 @@
+namespace hemlock
+
+/// An immediate element tree stored in paint order. The owner can reuse a
+/// single tree per window. IDs belong to the application. Zero means inert.
+@derive(Copy)
+pub struct Element {
+    bounds: Rect
+    id: u64 = 0
+    scroll: u64 = 0
+    focusable: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct Route {
+    target: u64 = 0
+    scroll: u64 = 0
+}
+
+pub struct Elements {
+    items: Vec<Element> = []
+    clips: Vec<Rect> = []
+    focus: u64 = 0
+}
+
+pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
+    Rect { left: std.num.max(a.left, b.left), right: std.num.min(a.right, b.right),
+           top: std.num.max(a.top, b.top), bottom: std.num.min(a.bottom, b.bottom) }
+}
+
+pub fn Elements.begin(mut tree: Elements, width: f32, height: f32) {
+    tree.items.clear()
+    tree.clips.clear()
+    tree.clips.push(Rect.xywh(0.0, 0.0, width, height))
+}
+
+pub fn Elements.push_clip(mut tree: Elements, bounds: Rect) {
+    let clip = tree.clips[tree.clips.len() - 1].intersect(bounds)
+    tree.clips.push(clip)
+}
+
+pub fn Elements.pop_clip(mut tree: Elements) {
+    assert tree.clips.len() > 1
+    let _removed = tree.clips.pop() ?? Rect {}
+}
+
+pub fn Elements.add(mut tree: Elements, item: Element) {
+    let visible = item.bounds.intersect(tree.clips[tree.clips.len() - 1])
+    if visible.right > visible.left && visible.bottom > visible.top {
+        tree.items.push(Element { bounds: visible, id: item.id, scroll: item.scroll, focusable: item.focusable })
+    }
+}
+
+/// A row can consume a click while the parent panel consumes the wheel.
+/// Half-open bounds keep edge hits consistent with virtual row arithmetic.
+pub fn Elements.route(tree: Elements, x: f32, y: f32) -> Route {
+    let r = Route {}
+    let n = tree.items.len()
+    while n > 0 {
+        n -= 1
+        let e = tree.items[n]
+        let b = e.bounds
+        if x < b.left || y < b.top || x >= b.right || y >= b.bottom { continue }
+        if r.target == 0 { r.target = e.id }
+        if r.scroll == 0 { r.scroll = e.scroll }
+        if r.scroll != 0 && r.target != 0 { break }
+    }
+    r
+}
+
+pub fn Elements.next_focus(mut tree: Elements, reverse: bool) -> u64 {
+    let first = 0u64
+    let next = 0u64
+    let matched = false
+    let n = tree.items.len()
+    for i in 0..n {
+        let e = tree.items[if reverse { n - 1 - i } else { i }]
+        if !e.focusable || e.id == 0 { continue }
+        if first == 0 { first = e.id }
+        if matched { next = e.id; break }
+        matched = e.id == tree.focus
+    }
+    tree.focus = if next == 0 { first } else { next }
+    tree.focus
+}
+
+/// Store an interval and sparse toggles. Select-all and shift-click over
+/// a large model do not construct a vector of selected row numbers.
+pub struct Selection {
+    cursor: Option<u32> = .None
+    anchor: Option<u32> = .None
+    span: Span = Span {}
+    toggles: Set<u32> = Set.new()
+    count: u32 = 0
+}
+
+pub fn Selection.has(s: Selection, row: u32) -> bool {
+    s.span.contains(row) != s.toggles.contains(row)
+}
+
+pub fn Selection.clear(mut s: Selection) {
+    s = Selection {}
+}
+
+pub fn Selection.all(mut s: Selection, n: u32) {
+    s = Selection { span: Span { end: n }, count: n,
+                    cursor: if n == 0 { .None } else { .Some(0) } }
+}
+
+@derive(Copy, Eq)
+pub enum Select { Only, Extend, Toggle }
+
+pub fn Selection.select(mut s: Selection, n: u32, row: u32, mode: Select) {
+    let extend = mode == .Extend
+    if row >= n { return }
+    if !extend || s.anchor.is_none() { s.anchor = .Some(row) }
+    s.cursor = .Some(row)
+    if mode == .Toggle {
+        if s.has(row) { s.count -= 1 } else { s.count += 1 }
+        if !s.toggles.remove(row) { s.toggles.insert(row) }
+        return
+    }
+    s.toggles = Set.new()
+    s.span = selection_range(n, s.anchor, row)
+    s.count = s.span.end - s.span.first
+}
+
+pub fn Selection.step(mut s: Selection, n: u32, action: Navigation, extend: bool) {
+    if navigate(n, s.cursor, action) is .Some(row) {
+        s.select(n, row, if extend { .Extend } else { .Only })
+    }
+}
+
+test "nested clipping routes the click and wheel independently and skips clipped focus stops" {
+    let t = Elements {}
+    t.begin(200.0, 100.0)
+    t.add(Element { bounds: Rect.xywh(0.0, 0.0, 200.0, 100.0), scroll: 9 })
+    t.push_clip(Rect.xywh(10.0, 20.0, 40.0, 30.0))
+    for i in 0..3 {
+        t.add(Element { bounds: Rect.xywh(0.0, 20.0 * i.to_f32(), 80.0, 20.0), id: i + 1, focusable: true })
+    }
+    t.pop_clip()
+    assert t.route(10.0, 19.0) == Route { scroll: 9 }
+    assert t.route(10.0, 40.0) == Route { target: 3, scroll: 9 }
+    assert t.route(10.0, 50.0).target == 0
+    assert t.next_focus(false) == 2
+    assert t.next_focus(true) == 3
+    t.begin(100.0, 50.0)
+    assert t.next_focus(false) == 0
+}
+
+test "large selections remain compact under command and shift clicks" {
+    let s = Selection {}
+    s.all(10000000)
+    s.select(10000000, 300, .Toggle)
+    assert s.count == 9999999 && !s.has(300)
+    s.select(10000000, 290, .Extend)
+    assert s.count == 11 && s.has(300) && s.has(290)
+    s.step(10000000, .Items(1), true)
+    assert s.count == 10 && !s.has(290)
+    s.clear()
+    assert s.count == 0
+}
