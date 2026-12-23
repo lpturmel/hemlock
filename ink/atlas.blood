@@ -142,12 +142,10 @@ priv fn Canvas.store_mask(c:Canvas,hex:str,size:u32,packed:bool) -> u64 needs { 
         if packed {
             if remain == 0 {
                 if next+1 >= hex.len() { return 0 }
-                let hi = base64_digit(hex.byte(next))
-                let lo = base64_digit(hex.byte(next+1))
-                let token = hi*64+lo
-                value = token & 1023
-                if hi >= 64 || lo >= 64 || value > 1020 { return 0 }
-                remain = (token >> 10)+1
+                let (length,coverage) = mask_run(hex.byte(next),hex.byte(next+1))
+                if length == 0 { return 0 }
+                value = coverage
+                remain = length
                 next += 2
             }
             remain -= 1
