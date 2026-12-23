@@ -1,0 +1,108 @@
+namespace hemlock.ink
+
+// Preserve sub-byte coverage through blending. A token stores four samples
+// summed together (10 bits) and one to four consecutive pixels (2 bits).
+// Encoding uses two digits of 0-9, A-Z, a-z, -, _ per run after a leading !.
+fn base64_digit(b: u8) -> u32 {
+    if b >= 48 && b <= 57 { return (b - 48).to_u32() }
+    if b >= 65 && b <= 90 { return (b - 55).to_u32() }
+    if b >= 97 && b <= 122 { return (b - 61).to_u32() }
+    if b == 45 { return 62 }
+    if b == 95 { return 63 }
+    64
+}
+
+@derive(Copy)
+struct Tint {
+    r: f64
+    g: f64
+    b: f64
+    alpha: f64
+}
+
+// Legacy HSLA palettes store lightness and chroma as single-precision
+// floats. Reconstruct their lower channel before the final rounding step.
+fn tint(color: u32, percent: bool) -> Tint {
+    let r = (color >> 24).to_f32()
+    let g = ((color >> 16) & 255).to_f32()
+    let b = ((color >> 8) & 255).to_f32()
+    let a = (color & 255).to_f64() / 255.0
+    let offset = 0.0f32
+    if percent {
+        a = (a * 100.0).round() / 100.0
+        let lo = std.num.min(std.num.min(r, g), b) / 255.0
+        let hi = std.num.max(std.num.max(r, g), b) / 255.0
+        let l = (hi + lo) * 0.5
+        let c = hi - lo
+        offset = ((l - c * 0.5) - lo) * 255.0
+    }
+    Tint { r: r.to_f64() + offset.to_f64(), g: g.to_f64() + offset.to_f64(), b: b.to_f64() + offset.to_f64(), alpha: a }
+}
+
+fn Tint.composite(t: Tint, pixel: u32, coverage: u32) -> u32 {
+    if coverage == 0 { return pixel }
+    let a = t.alpha * coverage.to_f64() / 1020.0
+    let inv = 1.0 - a
+    let r = (((pixel >> 16) & 255).to_f64() * inv + t.r * a).round_ties_even().to_u32()
+    let g = (((pixel >> 8) & 255).to_f64() * inv + t.g * a).round_ties_even().to_u32()
+    let b = ((pixel & 255).to_f64() * inv + t.b * a).round_ties_even().to_u32()
+    let out = std.num.min((pixel >> 24) + (a * 255.0).round_ties_even().to_u32(), 255)
+    (out << 24) | (r << 16) | (g << 8) | b
+}
+
+fn Canvas.packed_mask(c: Canvas, data: str, x: f32, y: f32, size: u32, color: u32) needs { Graphics } {
+    if size == 0 || size > 8192 || data.len() % 2 == 0 { return }
+    let clip = c.clip_pixels()
+    let ox = (x.to_f64() * c.scale).round().to_i64()
+    let oy = (y.to_f64() * c.scale).round().to_i64()
+    let left = std.num.max(ox, clip.left)
+    let right = std.num.min(ox + size.to_i64(), clip.right)
+    let bottom = std.num.min(oy + size.to_i64(), clip.bottom)
+    if left >= right || bottom <= clip.top { return }
+    let fg = tint(color, c.percent_alpha)
+    let row = [0u32; 128]
+    let next = 1u64
+    let span = 0u64
+    let coverage = 0u32
+    let j = std.num.max(oy, clip.top)
+    while j < bottom {
+        let i = left
+        while i < right {
+            let n = std.num.min(right - i, 128).to_u64()
+            let addr = c.address(i, j)
+            let _ = Draw.read_row(mut row, addr, n * 4)
+            let base = (j - oy).to_u64() * size.to_u64() + (i - ox).to_u64()
+            let k = 0u64
+            while k < n {
+                while span <= base + k {
+                    if next + 1 >= data.len() { return }
+                    let hi = base64_digit(data.byte(next))
+                    let lo = base64_digit(data.byte(next + 1))
+                    let word = hi * 64 + lo
+                    coverage = word & 1023
+                    if hi >= 64 || lo >= 64 || coverage > 1020 { return }
+                    span += (word >> 10).to_u64() + 1
+                    next += 2
+                }
+                row[k] = fg.composite(row[k], coverage)
+                k += 1
+            }
+            let _ = Draw.write_row(addr, row, n * 4)
+            i += n.to_i64()
+        }
+        j += 1
+    }
+}
+
+test "packed four-sample masks preserve fractional coverage and clipping" {
+    provide { Graphics } {
+        let c = begin(0, 4, 4, 16, 1.0)
+        c.clear()
+        c.clip(1.0, 0.0, 1.0, 2.0)
+        c.mask("!_y", 0.0, 0.0, 2, 0xffffffff)
+        c.restore()
+        assert c.pixel(0, 0) == 0 && c.pixel(1, 0) == 0xffffffff
+        assert c.pixel(1, 1) == 0xffffffff && c.pixel(1, 2) == 0
+        c.end()
+    }
+}

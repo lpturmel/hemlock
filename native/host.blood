@@ -7,6 +7,7 @@ pub struct App {
     pub name: str = ""
     priv id: u64 = 0
     priv delegate_id: u64 = 0
+    priv tracking: DragSize = DragSize {}
     priv pool: u64 = 0
     priv mode: u64 = 0
     priv device: u64 = 0
@@ -44,6 +45,9 @@ pub struct Window {
     priv device: u64 = 0
     priv queue: u64 = 0
     priv buffer: u64 = 0
+    priv capacity: u64 = 0
+    priv transfer: u64 = 0
+    priv redraw: bool = false
     priv lights_x: i32 = 0
     priv lights_y: i32 = 0
     priv capture: bool = false
@@ -117,6 +121,7 @@ priv fn open_window(app: App, title: [u8], width: i32, height: i32, min_width: i
         rect, style, 2, 0)
     assert id != 0
     set_flag(id, c"setReleasedWhenClosed:", false)
+    set(id, c"setDelegate:", app.delegate_id)
     set_flag(id, c"setMovableByWindowBackground:", false)
     set(id, c"setTitle:", string(title))
     set_flag(id, c"setTitlebarAppearsTransparent:", true)
@@ -183,9 +188,21 @@ priv fn lights(win: Window) needs { Mac } {
     Mac.set_frame(zoom_btn, sel, c)
 }
 
-pub fn refresh(mut win: Window) -> bool needs { Mac } { win.id != 0 && resize(mut win) }
+/// Call before painting. Acquire the shared buffer after any previous blit,
+/// then update the backing dimensions and report whether a redraw is needed.
+pub fn refresh(mut win: Window) -> bool needs { Mac } {
+    if win.id == 0 { return false }
+    finish_transfer(mut win)
+    let dirty = resize(mut win) || (win.redraw && !flag(win.id, c"isMiniaturized"))
+    if dirty { win.redraw = false }
+    dirty
+}
 
-pub fn visible(win: Window) -> bool needs { Mac } { win.id != 0 && (flag(win.id, c"isVisible") || flag(win.id, c"isMiniaturized")) }
+/// A minimized or hidden application still owns a live window. The main
+/// loop exits on a close and can finish saving state before stopping AppKit.
+pub fn visible(win: Window) -> bool needs { Mac } {
+    win.id != 0 && (flag(win.id, c"isVisible") || flag(win.id, c"isMiniaturized") || flag(application(), c"isHidden"))
+}
 
 pub fn raise(win: Window) needs { Mac } {
     if win.capture { send(win.id, c"orderFrontRegardless") }
@@ -193,6 +210,7 @@ pub fn raise(win: Window) needs { Mac } {
 }
 
 pub fn drag(win: Window) needs { Mac } {
+    if !flag(win.id, c"isVisible") || flag(win.id, c"isMiniaturized") { return }
     let event = Mac.association(application(), Mac.sel(c"hemlockMouseEvent"))
     if event != 0 && get(event, c"type") == 1 && get(event, c"window") == win.id {
         set(win.id, c"performWindowDragWithEvent:", event)
@@ -201,7 +219,9 @@ pub fn drag(win: Window) needs { Mac } {
 
 pub fn close(mut win: Window) needs { Mac } {
     if win.id != 0 {
-        if flag(win.id, c"isVisible") || flag(win.id, c"isMiniaturized") { send(win.id, c"close") }
+        finish_transfer(mut win)
+        set(win.id, c"setDelegate:", 0)
+        if visible(win) { send(win.id, c"close") }
         send(win.buffer, c"release")
         send(win.id, c"release")
         win = Window {}

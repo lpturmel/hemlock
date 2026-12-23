@@ -124,6 +124,8 @@ extern service Draw {
     fn line(attr: u64) -> u64 = "CTLineCreateWithAttributedString"
     fn draw_line(line: u64, ctx: u64) = "CTLineDraw"
     fn measure(line: u64, ascent: u64, descent: u64, leading: u64) -> f64 = "CTLineGetTypographicBounds"
+    fn font_glyphs(font: u64, @ptr units: [u16], @ptr mut ids: [u16], count: u64) -> bool = "CTFontGetGlyphsForCharacters"
+    fn advances(font: u64, orientation: i32, @ptr ids: [u16], @ptr mut advances: [Point], count: u64) -> f64 = "CTFontGetAdvancesForGlyphs"
     fn truncate(line: u64, width: f64, kind: i32, token: u64) -> u64 = "CTLineCreateTruncatedLine"
     fn ascent(font: u64) -> f64 = "CTFontGetAscent"
     fn descent(font: u64) -> f64 = "CTFontGetDescent"

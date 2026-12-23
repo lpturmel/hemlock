@@ -8,8 +8,10 @@ priv fn ns_text(s: str) -> u64 needs { Mac } {
 priv fn board() -> u64 needs { Mac } { get(Mac.cls(c"NSPasteboard"), c"generalPasteboard") }
 
 priv fn file_url(path: str) -> u64 needs { Mac } {
-    if !path.starts_with("/") { return 0 }
-    Mac.one(Mac.cls(c"NSURL"), Mac.sel(c"fileURLWithPath:"), ns_text(path))
+    if !path.starts_with("/") || path.contains("\u{0}") { return 0 }
+    // The explicit directory hint avoids probing paths synchronously.
+    Mac.two(Mac.cls(c"NSURL"), Mac.sel(c"fileURLWithPath:isDirectory:"), ns_text(path),
+        if path.ends_with("/") { 1u64 } else { 0u64 })
 }
 
 priv fn array_of(object: u64) -> u64 needs { Mac } {
@@ -28,8 +30,15 @@ priv fn paths_from(urls: u64) -> Vec<str> needs { Mac } {
     while i < count {
         let url = Mac.one(urls, Mac.sel(c"objectAtIndex:"), i)
         if flag(url, c"isFileURL") {
-            let path = string_value(get(url, c"path"))
-            if !path.is_empty() { paths.push(move path) }
+            // Finder may use file-reference URLs. Resolve before extracting
+            // the decoded file-system path, preserving literal percent signs.
+            let local = if flag(url, c"isFileReferenceURL") { get(url, c"filePathURL") } else { url }
+            let raw = get(local, c"path")
+            let path = string_value(raw)
+            let byte_length = Mac.one(raw, Mac.sel(c"lengthOfBytesUsingEncoding:"), 4)
+            if path.len() == byte_length && path.starts_with("/") && !path.starts_with("/.file/id=") {
+                paths.push(move path)
+            }
         }
         i += 1
     }

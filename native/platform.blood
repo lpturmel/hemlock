@@ -42,6 +42,7 @@ pub extern service Mac {
     fn frame(obj: u64, sel: u64) -> Rect = "objc_msgSend"
     fn point(obj: u64, sel: u64) -> Pair = "objc_msgSend"
     fn set_size(obj: u64, sel: u64, move size: Pair) = "objc_msgSend"
+    fn place(obj: u64, sel: u64, move frame: Rect, display: u8) = "objc_msgSend"
     fn set_frame(obj: u64, sel: u64, move frame: Rect) = "objc_msgSend"
     fn view_init(obj: u64, sel: u64, move frame: Rect) -> u64 = "objc_msgSend"
     fn window_init(obj: u64, sel: u64, move frame: Rect, style: u64, backing: u64, delay: u8) -> u64 = "objc_msgSend"

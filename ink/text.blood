@@ -25,6 +25,41 @@ fn shape(label: str, font: u64) -> u64 needs { Graphics } {
     line
 }
 
+// Measure standalone advances to choose a break, then reshape the final
+// string including the ellipsis. Keep complex scripts and clusters together
+// by delegating non-ASCII truncation to CoreText.
+fn shorten(label: str, font: u64, line: u64, width: f64, suffix: u64) -> u64 needs { Graphics } {
+    let limit = width - Draw.measure(suffix, 0, 0, 0)
+    if limit < 0.0 { return 0 }
+    let total = 0.0
+    let start = 0u64
+    let count = 0u64
+    while start < label.len() {
+        let chunk = std.num.min(label.len() - start, 64)
+        let units = [0u16; 64]
+        let glyphs = [0u16; 64]
+        let advances = [Point { x: 0.0, y: 0.0 }; 64]
+        let i = 0u64
+        while i < chunk {
+            let b = label.byte(start + i)
+            if b >= 128 || b < 32 { return Draw.truncate(line, width, 1, suffix) }
+            units[i] = b.to_u16()
+            i += 1
+        }
+        if !Draw.font_glyphs(font, units, mut glyphs, chunk) { return Draw.truncate(line, width, 1, suffix) }
+        let _ = Draw.advances(font, 1, glyphs, mut advances, chunk)
+        i = 0
+        while i < chunk {
+            if total < limit { count = start + i }
+            total += advances[i].x
+            if total >= limit { return shape("${label[0..count]}…", font) }
+            i += 1
+        }
+        start += chunk
+    }
+    Draw.truncate(line, width, 1, suffix)
+}
+
 /// Measure a single line using the same font and shaping as text().
 pub fn Canvas.measure(c: Canvas, label: str, size: f32, weight: u32) -> f32 needs { Graphics } {
     if label.len() == 0 || size <= 0.0 || c.ctx == 0 { return 0.0 }
@@ -42,7 +77,7 @@ pub fn Canvas.text(c: Canvas, label: str, x: f32, center_y: f32, max_width: f32,
     let width = Draw.measure(line, 0, 0, 0)
     if width > max_width.to_f64() {
         let ellipsis = shape("…", font)
-        let trimmed = Draw.truncate(line, max_width.to_f64(), 1, ellipsis)
+        let trimmed = shorten(label, font, line, max_width.to_f64(), ellipsis)
         Images.release(ellipsis)
         Images.release(line)
         if trimmed == 0 { return }

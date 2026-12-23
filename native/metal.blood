@@ -5,6 +5,24 @@ namespace hemlock.native
 // pixels of each scanline. Metal requires aligned offsets and row lengths.
 priv fn row_bytes(width: u64) -> u64 { ((width * 4 + 255) / 256) * 256 }
 
+// Allocate exactly once for a fixed viewport. During growth reserve a few
+// extra rows to amortize resizing. Return space when at least a quarter of
+// the allocation would be idle after a shrink.
+priv fn buffer_capacity(current: u64, needed: u64) -> u64 {
+    if current == 0 || needed < current - current / 4 { return needed }
+    if needed <= current { return current }
+    needed + std.num.min(needed / 16, 524288u64)
+}
+
+priv fn finish_transfer(mut win: Window) needs { Mac } {
+    if win.transfer != 0 {
+        if get(win.transfer, c"status") < 4 { send(win.transfer, c"waitUntilCompleted") }
+        if get(win.transfer, c"status") == 5 { win.redraw = true }
+        send(win.transfer, c"release")
+        win.transfer = 0
+    }
+}
+
 priv fn install_metal(device: u64, view: u64, transparent: bool) -> u64 needs { Mac } {
     let layer_id = get(Mac.cls(c"CAMetalLayer"), c"layer")
     set(layer_id, c"setDevice:", device)
@@ -27,11 +45,15 @@ priv fn resize(mut win: Window) -> bool needs { Mac } {
     let pw = (size.w * scale).round().to_u64()
     let ph = (size.h * scale).round().to_u64()
     let stride = row_bytes(pw)
-    let buffer = Mac.two(win.device, Mac.sel(c"newBufferWithLength:options:"), stride * ph, 0)
-    if buffer == 0 { return false }
-    send(win.buffer, c"release")
-    win.buffer = buffer
-    win.pixels = get(buffer, c"contents")
+    let capacity = buffer_capacity(win.capacity, stride * ph)
+    if capacity != win.capacity {
+        let buffer = Mac.two(win.device, Mac.sel(c"newBufferWithLength:options:"), capacity, 0)
+        if buffer == 0 { return false }
+        send(win.buffer, c"release")
+        win.buffer = buffer
+        win.capacity = capacity
+        win.pixels = get(buffer, c"contents")
+    }
     win.width = width
     win.height = height
     win.scale = scale
@@ -44,22 +66,28 @@ priv fn resize(mut win: Window) -> bool needs { Mac } {
     true
 }
 
+/// Commit without blocking event delivery. The shared mapping is borrowed
+/// by Metal until the next refresh, which waits only if the blit is pending.
 pub fn present(mut win: Window) needs { Mac } {
-    if win.buffer != 0 && !flag(win.id, c"isMiniaturized") {
-        let drawable = get(win.layer_id, c"nextDrawable")
-        if drawable != 0 {
-            let texture = get(drawable, c"texture")
-            let cmd = get(win.queue, c"commandBuffer")
-            let blit = get(cmd, c"blitCommandEncoder")
-            let size = Triple { x: win.pixel_width, y: win.pixel_height, z: 1 }
-            let op = Mac.sel(c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:")
-            Mac.copy(blit, op, win.buffer, 0, win.stride, win.stride * win.pixel_height, size, texture, 0, 0, Triple {})
-            send(blit, c"endEncoding")
-            set(cmd, c"presentDrawable:", drawable)
-            send(cmd, c"commit")
-            // A single mapping is reused immediately by the next frame.
-            // The compositor presents asynchronously after the copy.
-            send(cmd, c"waitUntilCompleted")
-        }
+    finish_transfer(mut win)
+    if win.buffer == 0 { return }
+    if flag(win.id, c"isMiniaturized") {
+        win.redraw = true
+        return
+    }
+    let drawable = get(win.layer_id, c"nextDrawable")
+    if drawable != 0 {
+        let texture = get(drawable, c"texture")
+        let cmd = get(win.queue, c"commandBuffer")
+        let blit = get(cmd, c"blitCommandEncoder")
+        let size = Triple { x: win.pixel_width, y: win.pixel_height, z: 1 }
+        let op = Mac.sel(c"copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:")
+        Mac.copy(blit, op, win.buffer, 0, win.stride, win.stride * win.pixel_height, size, texture, 0, 0, Triple {})
+        send(blit, c"endEncoding")
+        set(cmd, c"presentDrawable:", drawable)
+        win.transfer = get(cmd, c"retain")
+        send(cmd, c"commit")
+    } else {
+        win.redraw = true
     }
 }
