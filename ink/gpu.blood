@@ -1,0 +1,200 @@
+namespace hemlock.ink
+
+// The command mapping is an MTLBuffer shared with the GPU. All offsets
+// are in 32-bit words. Persistent coverage and image data grow from the
+// front. The current frame's commands grow from the opposite end.
+priv const ATLAS: u64 = 65536
+priv const CLIPS: u64 = 64
+priv const BIAS: i64 = 1048576
+priv const TILE: u64 = 32
+priv const COMMAND: u64 = 16
+
+fn word(data: u64, i: u64) -> u32 needs { Graphics } {
+    let value = [0u32]
+    let _ = Draw.read_row(mut value, data+i*4, 4)
+    value[0]
+}
+
+fn put(data: u64, i: u64, value: u32) needs { Graphics } {
+    let _ = Draw.write_row(data+i*4, [value], 4)
+}
+
+priv fn bound(v:i64, low:i64, high:i64) -> i64 {
+    std.num.min(std.num.max(v,low),high)
+}
+
+/// Initialize a new shared mapping, or invalidate its cached resources.
+/// Pass only a writable, idle Metal mapping of at least 512 KiB.
+pub fn reset_gpu(data: u64, capacity: u64) needs { Graphics } {
+    assert data != 0 && capacity >= 524288 && capacity <= 4294967296
+    let _ = Draw.erase(data, 0, ATLAS * 4)
+    put(data, 2, (capacity / 4).to_u32())
+    put(data, 3, ATLAS.to_u32())
+    // One-time conversion table for the 12-bit image filter.
+    let table = [0u32;4081]
+    for i in 0..4081 { table[i] = filtered_byte(i.to_u32()<<12) }
+    let _ = Draw.write_row(data+4096,table,4081*4)
+}
+
+// Expose offscreen pixels for differential tests. Metal canvases never
+// map the destination, so callers must explicitly read their target.
+pub fn Canvas.bitmap_data(c: Canvas) -> u64 { c.data }
+
+pub fn Canvas.read_pixels(c: Canvas, x: u64, y: u64, mut out: [u32]) needs { Graphics } {
+    assert c.gpu == 0 && c.data != 0 && x + out.len() <= (c.width * c.scale).round().to_u64() && y < (c.height * c.scale).round().to_u64()
+    let bytes = out.len() * 4
+    if bytes != 0 { let _ = Draw.read_row(mut out, c.data + y * c.stride + x * 4, bytes) }
+}
+
+/// Record an ordered frame. The caller owns the shared mapping until Metal
+/// finishes and must use reset_gpu after allocation or replacement. No
+/// window-sized CPU bitmap is created, only a scratchpad for font coverage.
+pub fn begin_gpu(data: u64, capacity: u64, width: u64, height: u64, scale: f64) -> Canvas needs { Graphics } {
+    assert scale > 0.0 && width > 0 && height > 0 && width <= 65536 && height <= 65536
+    assert data != 0 && capacity >= 524288 && capacity <= 4294967296
+    let limit = capacity / 4
+    let epoch = scale.to_f32().to_bits()
+    if word(data, 2).to_u64() != limit || word(data, 5) != 0 ||
+        (word(data, 7) != 0 && word(data, 7) != epoch) {
+        reset_gpu(data, capacity)
+    }
+    put(data, 4, limit.to_u32())
+    put(data, 5, 0)
+    put(data, 6, 0)
+    put(data, 7, epoch)
+    let _ = Draw.write_row(data + CLIPS * 4, [0u32, 0, width.to_u32(), height.to_u32()], 16)
+    let space = Draw.space()
+    let scratch = Draw.bitmap(0, 1024, 96, 8, 4096, space, 5)
+    Images.release(space)
+    assert scratch != 0
+    Draw.allows_smooth(scratch, true)
+    Draw.smooth(scratch, true)
+    Draw.allows_position(scratch, true)
+    Draw.position(scratch, true)
+    Draw.allows_quantize(scratch, false)
+    Draw.quantize(scratch, false)
+    Canvas { gpu:data, ctx:0, data:0, scratch, scratch_data:Draw.data(scratch), stride:0,
+        width:width.to_f64()/scale, height:height.to_f64()/scale, scale }
+}
+
+/// Check after end(), before submitting the frame. Overflow rejects the
+/// whole frame. Retry with a fresh atlas or grow the mapping.
+pub fn Canvas.gpu_ok(c: Canvas) -> bool needs { Graphics } {
+    c.gpu != 0 && word(c.gpu, 5) == 0
+}
+
+fn Canvas.gpu_clip(c: Canvas) -> Clip needs { Graphics } {
+    let d = c.gpu
+    let i = CLIPS + word(d, 6).to_u64() * 4
+    Clip { left:word(d,i).to_i64(), top:word(d,i+1).to_i64(), right:word(d,i+2).to_i64(), bottom:word(d,i+3).to_i64() }
+}
+
+fn Canvas.clip_gpu(c: Canvas, x: f32, y: f32, w: f32, h: f32) needs { Graphics } {
+    let d = c.gpu
+    let next = word(d, 6).to_u64() + 1
+    if next >= 128 { put(d,5,1); return }
+    let prev = c.gpu_clip()
+    let l = bound((x.to_f64() * c.scale).round().to_i64(),prev.left,prev.right)
+    let t = bound((y.to_f64() * c.scale).round().to_i64(),prev.top,prev.bottom)
+    let r = bound(((x.to_f64()+w.to_f64()) * c.scale).round().to_i64(),l,prev.right)
+    let b = bound(((y.to_f64()+h.to_f64()) * c.scale).round().to_i64(),t,prev.bottom)
+    let _ = Draw.write_row(d + (CLIPS + next * 4) * 4, [l.to_u32(),t.to_u32(),r.to_u32(),b.to_u32()], 16)
+    put(d,6,next.to_u32())
+}
+
+fn Canvas.restore_gpu(c: Canvas) needs { Graphics } {
+    let n = word(c.gpu,6)
+    if n == 0 { put(c.gpu,5,1); return }
+    put(c.gpu,6,n-1)
+}
+
+fn Canvas.clear_gpu(c: Canvas) needs { Graphics } {
+    if word(c.gpu,6) == 0 {
+        put(c.gpu,4,word(c.gpu,2))
+    } else {
+        c.record(0,0,(c.width*c.scale).round().to_i64(),(c.height*c.scale).round().to_i64(),[0u32;8])
+    }
+}
+
+fn Canvas.reserve_atlas(c: Canvas, count: u64) -> u64 needs { Graphics } {
+    let d = c.gpu
+    let start = word(d,3).to_u64()
+    if word(d,5) != 0 || count > word(d,4).to_u64() - start {
+        put(d,5,1)
+        return 0
+    }
+    put(d,3,(start+count).to_u32())
+    start
+}
+
+// [clipped left, top, right, bottom, biased x, y, width, height, opcode,
+// seven parameters]. Clipping never changes image or glyph coordinates.
+fn Canvas.record(c: Canvas, x: i64, y: i64, w: i64, h: i64, args: [u32;8]) needs { Graphics } {
+    let d = c.gpu
+    if word(d,5) != 0 || w <= 0 || h <= 0 { return }
+    let clip = c.gpu_clip()
+    let l = std.num.max(x,clip.left)
+    let t = std.num.max(y,clip.top)
+    let r = std.num.min(x+w,clip.right)
+    let b = std.num.min(y+h,clip.bottom)
+    if r <= l || b <= t { return }
+    let at = word(d,4).to_u64() - COMMAND
+    if at < word(d,3).to_u64() || x < -BIAS || y < -BIAS || w > BIAS || h > BIAS {
+        put(d,5,1)
+        return
+    }
+    let geometry = [l.to_u32(),t.to_u32(),r.to_u32(),b.to_u32(),(x+BIAS).to_u32(),(y+BIAS).to_u32(),w.to_u32(),h.to_u32()]
+    let _ = Draw.write_row(d+at*4,geometry,32)
+    let _ = Draw.write_row(d+at*4+32,args,32)
+    put(d,4,at.to_u32())
+}
+
+// Bin each command once per intersecting 32x32 tile. Walk from last to
+// first so prepending creates painter order without an additional sort.
+// The GPU composites in registers and writes the drawable once per pixel.
+fn Canvas.finish_gpu(c: Canvas) needs { Graphics } {
+    let d = c.gpu
+    if word(d,5) != 0 { return }
+    let cols = (word(d,CLIPS+2).to_u64()+TILE-1)/TILE
+    let rows = (word(d,CLIPS+3).to_u64()+TILE-1)/TILE
+    let start = word(d,3).to_u64()
+    let head = word(d,4).to_u64()
+    let link = start + cols*rows
+    if link > head { put(d,5,1); return }
+    let _ = Draw.erase(d+start*4,0,cols*rows*4)
+    put(d,0,start.to_u32())
+    put(d,1,cols.to_u32())
+    let cmd = head
+    let stop = word(d,2).to_u64()
+    while cmd < stop {
+        let left = word(d,cmd).to_u64()/TILE
+        let top = word(d,cmd+1).to_u64()/TILE
+        let right = (word(d,cmd+2).to_u64()+TILE-1)/TILE
+        let bottom = (word(d,cmd+3).to_u64()+TILE-1)/TILE
+        if link + (right-left)*(bottom-top)*2 > head { put(d,5,1); return }
+        for y in top..bottom {
+            let base = start+y*cols
+            for x in left..right {
+                put(d,link,cmd.to_u32())
+                put(d,link+1,word(d,base+x))
+                put(d,base+x,link.to_u32())
+                link += 2
+            }
+        }
+        cmd += COMMAND
+    }
+}
+
+fn Canvas.gpu_rect(c: Canvas,x:f32,y:f32,w:f32,h:f32,r:f32,stroke:f32,color:u32) needs { Graphics } {
+    let scale = c.scale.to_f32()
+    let l = (x*scale).floor().to_i64()
+    let t = (y*scale).floor().to_i64()
+    let right = ((x+w)*scale).ceil().to_i64()
+    let bottom = ((y+h)*scale).ceil().to_i64()
+    if r>0.0 && r*scale<=128.0 && stroke*scale<=128.0 && right>l && bottom>t &&
+        (x*scale).floor()==x*scale && (y*scale).floor()==y*scale && (w*scale).floor()==w*scale && (h*scale).floor()==h*scale {
+        c.curve(l,t,right-l,bottom-t,r*scale,stroke*scale,color)
+        return
+    }
+    c.record(l,t,right-l,bottom-t,[2u32,color,(r*scale).to_bits(),(stroke*scale).to_bits(),(x*scale).to_bits(),(y*scale).to_bits(),(w*scale).to_bits(),(h*scale).to_bits()])
+}

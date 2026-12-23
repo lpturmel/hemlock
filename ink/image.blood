@@ -125,6 +125,7 @@ pub fn Canvas.paint_rounded(c: Canvas, image: Image, x: f32, y: f32, w: f32, h: 
     let height = s * image.height.to_f64()
     let left = x.to_f64() + (w.to_f64() - width) / 2.0
     let bottom = y.to_f64() + (h.to_f64() + height) / 2.0
+    if c.gpu != 0 { c.gpu_image(image, left, bottom - height, width, height, radius); return }
     if image.pixels != 0 {
         c.sample(image, left, bottom - height, width, height, radius * c.scale.to_f32())
         return

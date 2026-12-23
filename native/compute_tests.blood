@@ -17,10 +17,11 @@ test "Metal executes edge tiles, preserves command words on growth and reads pad
         defer Mac.pop(pool)
         // Headless CI may expose no device. Hardware verification runs opt
         // into a hard requirement. A device that exists must always work.
+        let required = (std.sys.Env.var("HEMLOCK_REQUIRE_METAL") ?? "") == "1"
         let device = Mac.device()
         if device == 0 {
             std.sys.Stdio.eprintln("No Metal device was exposed for the offscreen test")
-            assert (std.sys.Env.var("HEMLOCK_REQUIRE_METAL") ?? "") != "1"
+            assert !required
             return
         }
         send(device, c"release")
@@ -37,6 +38,7 @@ test "Metal executes edge tiles, preserves command words on growth and reads pad
         let out = address + 1024
         assert !read_gpu(target, out, 96)
         assert draw_gpu(mut target)
+        if required { assert target.gpu_time_ns() > 0 }
         assert !read_gpu(target, out, 64)
         assert read_gpu(target, out, 96)
         let words = [0u32; 456]

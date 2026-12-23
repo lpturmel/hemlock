@@ -5,11 +5,11 @@ Package {
         symbols: [
             "objc_getClass", "sel_registerName", "objc_msgSend",
             "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
-            "MTLCreateSystemDefaultDevice", "pthread_main_np", "write", "memcpy", "GPUStartTime", "GPUEndTime",
+            "MTLCreateSystemDefaultDevice", "pthread_main_np", "write", "memcpy", "CFNumberGetValue",
             "objc_allocateClassPair", "objc_registerClassPair", "class_addMethod",
             "objc_getAssociatedObject", "objc_setAssociatedObject",
             "hemlock_native_*"
         ]
-        macos: Link { frameworks: ["AppKit", "Foundation", "Metal", "QuartzCore", "UniformTypeIdentifiers"] }
+        macos: Link { frameworks: ["AppKit", "Foundation", "CoreFoundation", "Metal", "QuartzCore", "UniformTypeIdentifiers"] }
     }
 }

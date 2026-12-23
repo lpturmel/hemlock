@@ -1,0 +1,9 @@
+Package {
+    name: "ink_compare"
+    version: "0.1.0"
+    entry: "ink_compare.main"
+    deps: [
+        Dep { name: "hemlock.ink", source: .Path { path: "../../ink" }, allow_ffi: true }
+        Dep { name: "hemlock.native", source: .Path { path: "../../native" }, allow_ffi: true }
+    ]
+}
