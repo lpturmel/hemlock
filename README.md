@@ -2,6 +2,23 @@
 
 Hemlock is a native UI library for Blood. Its core works on borrowed slices, accepts coordinates in points or pixels, and can be linked into a host as a static library. The same Blood functions serve both standalone programs and the C interface.
 
+## Try it
+
+[Hemlock Desktop](desktop/README.md) builds native windows, searchable lists and keyboard navigation in Blood. Swatches lets you scroll through 16,777,216 colors or jump to a hex prefix. It computes only the colors it needs to show.
+
+![Swatches on macOS, showing a virtual color list and contrast inspector](desktop/swatches.png)
+
+With [Blood 0.0.19](https://github.com/anomalyco/blood) and Xcode command line tools on Apple silicon, run these commands at the repository root.
+
+```sh
+blood pkg fetch
+blood check
+blood test
+blood run swatch.main
+```
+
+The desktop package uses Blood's `ui` and `ui.app` for windowing, layout, text and platform rendering. The core below also works independently in hosts that already supply those facilities. The desktop tests exercise a warmed million-row list, including an assertion that a repeated redraw allocates nothing on the Blood heap. That assertion covers the headless list fixture, not every native application.
+
 ## Core
 
 Use Blood 0.0.19 on Apple silicon. The core has no external package dependencies.

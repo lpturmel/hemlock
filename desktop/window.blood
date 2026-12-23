@@ -1,0 +1,10 @@
+namespace hemlock.desktop
+
+/// Runs a single native window using the same typed update and draw pair as headless tests.
+pub fn run<State, Msg: std.Clone + std.Storable>(
+    title: str, width: f32, height: f32, move initial: State,
+    draw: (State, mut ui.View<Msg>) -> (),
+    update: (mut State, move Msg, mut ui.Cmds<Msg>) -> (),
+) -> u8 from {} needs { ui.WindowHost } {
+    ui.app.run(title, width, height, move initial, draw, update)
+}

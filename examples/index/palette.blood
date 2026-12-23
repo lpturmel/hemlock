@@ -1,0 +1,54 @@
+namespace swatch
+
+/// A hexadecimal prefix selects a contiguous range. An odd multiplier permutes the low
+/// bits one-to-one so adjacent rows have visible color differences even in huge ranges.
+@derive(Copy, Eq)
+struct Palette {
+    high: u32 = 0
+    count: u32 = 16777216
+}
+
+fn parse(query: str) -> Palette {
+    let start: u64 = if query.starts_with("#") { 1 } else { 0 }
+    if query.len() - start > 6 { return Palette { count: 0 } }
+    let high: u32 = 0
+    let count: u32 = 16777216
+    for i in start..query.len() {
+        let b = std.text.ascii_lower(query.byte(i))
+        let nibble = if b >= 48 && b <= 57 { b - 48 }
+            else if b >= 97 && b <= 102 { b - 87 }
+            else { return Palette { count: 0 } }
+        high = high * 16 + nibble.to_u32()
+        count = count / 16
+    }
+    Palette { high: high * count, count }
+}
+
+fn Palette.color(p: Palette, i: u32) -> u32 {
+    if p.count == 0 { return 0 }
+    p.high | (i.wrapping_mul(0x9e3779u32).wrapping_add(0xd83b55u32) & (p.count - 1))
+}
+
+fn hex(color: u32) -> str {
+    let s = "#"
+    std.text.push_hex_u64_upper(mut s, color.to_u64(), 6)
+    s
+}
+
+fn channel(color: u32, shift: u32) -> u32 { (color >> shift) & 255u32 }
+
+fn linear(c: u32) -> f32 {
+    let x = c.to_f32() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+fn luminance(c: u32) -> f32 {
+    0.2126 * linear(channel(c, 16)) + 0.7152 * linear(channel(c, 8)) + 0.0722 * linear(channel(c, 0))
+}
+
+fn ratio(value: f32) -> str {
+    let s = ""
+    std.text.push_f32(mut s, value, 2)
+    s.push("∶1")
+    s
+}

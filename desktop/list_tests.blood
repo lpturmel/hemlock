@@ -1,0 +1,106 @@
+namespace hemlock.desktop
+
+test "precise motion above 16 million points and no proportional allocation" {
+    let vp = Viewport { height: 320.0, stride: 32.0, overscan: 2 }
+    let list = List { count: 4294967295u32 }
+    let before = std.perf.heap_allocs()
+    list.apply(ListEvent { viewport: vp, intent: .Last })
+    assert list.selected == Option.Some(4294967294u32)
+    let at = list.shown(vp)
+    assert at.end == 4294967295u64
+    assert at.anchor == 4294967285u64 && at.end - at.first == 12
+    list.apply(ListEvent { viewport: vp, intent: .Scroll(-0.5) })
+    let moved = list.shown(vp)
+    assert moved.anchor + 1 == at.anchor && moved.top == -31.5
+    assert std.perf.heap_allocs() == before
+}
+
+test "selection, shrinking and empty datasets" {
+    let vp = Viewport { height: 45.0, stride: 20.0 }
+    let list = List { count: 20 }
+    list.apply(ListEvent { viewport: vp, intent: .Next })
+    assert list.selected == Option.Some(0u32)
+    list.apply(ListEvent { viewport: vp, intent: .PageDown })
+    assert list.selected == Option.Some(2u32) && list.offset == 15.0
+    list.apply(ListEvent { viewport: vp, intent: .Scroll(5.25) })
+    assert list.offset == 20.25 && list.selected == Option.Some(2u32)
+    list.apply(ListEvent { viewport: vp, intent: .Pick(30) })
+    assert list.selected == Option.Some(2u32)
+    list.resize(1, vp)
+    assert list.selected == Option.Some(0u32) && list.offset == 0.0
+    list.resize(0, vp)
+    list.apply(ListEvent { viewport: vp, intent: .Last })
+    assert list.selected.is_none() && list.shown(vp).end == 0
+    assert list.shown(Viewport { height: 0.0 }).end == 0
+}
+
+test "filtered indices retain source identity and clear stale selection" {
+    let vp = Viewport { height: 96.0 }
+    let list = List { count: 100, selected: .Some(56) }
+    let source = Projection.all(list.count)
+    source.filter(mut list, vp) { i => i % 2 == 0 }
+    assert list.selected == Option.Some(28u32) && source.len() == 50
+    assert source.selection(list) == Option.Some(56u32)
+    source.reset(mut list, vp)
+    assert list.selected == Option.Some(56u32) && source.len() == 100
+    source.filter(mut list, vp) { i => i % 2 == 1 }
+    assert source.selection(list) == Option.Some(1u32)
+    source.filter(mut list, vp) { _ => false }
+    assert source.selection(list).is_none() && list.count == 0
+    assert source.source(0).is_none()
+}
+
+fn draw_list(list: List, mut v: ui.View<ListEvent>) {
+    let vp = Viewport { height: v.height(), stride: 32.0 }
+    navigation(mut v, vp) { ev => ev }
+    uniform_list(mut v, "items", list, vp, ListStyle {}, { ev => ev }) { mut v, row, _ =>
+        v.label("Row $row")
+    }
+}
+
+fn update_list(mut list: List, move ev: ListEvent, move commands: ui.Cmds<ListEvent>) -> ui.Cmds<ListEvent> {
+    list.apply(ev)
+    commands
+}
+
+test "route real pointer, wheel and keyboard events through a headless scene" {
+    let shell = ui.FakeShell {}
+    let w = ui.Scene.open<ListEvent>(64, 260.0, 320.0)
+    let list = List { count: 1000000 }
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert shell.presented == 1
+    assert w.rect_of(ui.key("items").index(1)).is_some()
+    assert w.rect_of(ui.key("items").index(11)).is_none()
+    w.input_with(mut list, .Move { x: 20.0, y: 42.0 }, draw_list, update_list)
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert w.hovered() == ui.key("items").index(1)
+    w.input_with(mut list, .Down { x: 20.0, y: 42.0 }, draw_list, update_list)
+    w.input_with(mut list, .Up { x: 20.0, y: 42.0 }, draw_list, update_list)
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert list.selected == Option.Some(1u32)
+    w.input_with(mut list, .Wheel { x: 20.0, y: 80.0, dy: 64.25 }, draw_list, update_list)
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert list.offset == 64.25
+    w.input_with(mut list, .Key { key: .End }, draw_list, update_list)
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert list.selected == Option.Some(999999u32)
+    assert w.rect_of(ui.key("items").index(999999)).is_some()
+    assert w.rect_of(ui.key("items").index(0)).is_none()
+}
+
+test "a warmed million-row scene redraws without heap allocation and sleeps when idle" {
+    let shell = ui.FakeShell {}
+    let w = ui.Scene.open<ListEvent>(64, 260.0, 320.0)
+    let list = List { count: 1000000, selected: .Some(1) }
+    for _ in 0..3 {
+        w.invalidate()
+        let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    }
+    let allocations = std.perf.heap_allocs()
+    w.invalidate()
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert std.perf.heap_allocs() == allocations
+    let frames = shell.presented
+    let _ = w.step_outline_with(list, mut shell, ui.OutlineText {}, draw_list)
+    assert shell.presented == frames
+}

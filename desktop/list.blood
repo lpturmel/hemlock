@@ -1,0 +1,158 @@
+namespace hemlock.desktop
+
+/// Logical points. Supply the list's height after subtracting the surrounding chrome.
+@derive(Copy, Eq)
+pub struct Viewport {
+    height: f32
+    stride: f32 = 32.0
+    overscan: u32 = 1
+}
+
+fn Viewport.valid(vp: Viewport) -> bool {
+    std.f32.is_finite(vp.height) && std.f32.is_finite(vp.stride) &&
+        vp.height > 0.0 && vp.stride >= 1.0
+}
+
+fn Viewport.clamp(vp: Viewport, count: u32, offset: f64) -> f64 {
+    if !vp.valid() || !std.f64.is_finite(offset) { return 0.0 }
+    let limit = count.to_f64() * vp.stride.to_f64() - vp.height.to_f64()
+    std.f64.clamp(offset, 0.0, std.f64.max(limit, 0.0))
+}
+
+/// The projection is independent of the data. Generating a row can be as cheap as indexing a slice.
+@derive(Copy, Eq)
+pub struct List {
+    count: u32
+    selected: Option<u32> = .None
+    offset: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum Intent {
+    Scroll(f32)
+    Pick(u32)
+    Previous
+    Next
+    First
+    Last
+    PageUp
+    PageDown
+}
+
+/// Carries the actual geometry used by the frame that received the input.
+@derive(Copy, Eq)
+pub struct ListEvent {
+    viewport: Viewport
+    intent: Intent
+}
+
+/// Keep a 64-bit origin so single-point wheel deltas remain visible far past 2^24 points.
+/// Only the small distance from the anchor enters the f32 layout engine.
+pub fn List.shown(list: List, vp: Viewport) -> ui.ListAt {
+    if list.count == 0 || !vp.valid() { return ui.ListAt.none() }
+    let y = vp.clamp(list.count, list.offset)
+    let stride = vp.stride.to_f64()
+    let anchor = std.num.min(list.count - 1, std.f64.floor(y / stride).to_u32())
+    let skip = (y - anchor.to_f64() * stride).to_f32()
+    let rows = hemlock.visible_rows(list.count - anchor, skip, vp.height, vp.stride, vp.overscan)
+    ui.ListAt {
+        first: (anchor - std.num.min(anchor, vp.overscan)).to_u64()
+        end: (anchor + rows.end).to_u64()
+        anchor: anchor.to_u64()
+        top: 0.0 - skip
+        count: list.count.to_u64()
+        sticky: .None
+    }
+}
+
+/// Change the backing count, normalize selection and retain the scroll position if possible.
+pub fn List.resize(mut list: List, count: u32, vp: Viewport) {
+    list.count = count
+    list.offset = vp.clamp(count, list.offset)
+    if count == 0 { list.selected = .None }
+    else if list.selected is .Some(row) && row >= count { list.selected = .Some(count - 1) }
+}
+
+/// Wheel motion never changes selection. Explicit navigation reveals the selected row.
+pub fn List.apply(mut list: List, ev: ListEvent) {
+    let vp = ev.viewport
+    if !vp.valid() { return }
+    list.resize(list.count, vp)
+    if list.count == 0 { return }
+    let last = list.count - 1
+    let at = list.selected ?? 0u32
+    let stride = vp.stride.to_f64()
+    let height = vp.height.to_f64()
+    let page = std.f64.clamp(std.f64.floor(height / stride), 1.0, list.count.to_f64()).to_u32()
+    let next: u32 = match ev.intent {
+        .Scroll(dy) => {
+            if std.f32.is_finite(dy) { list.offset = vp.clamp(list.count, list.offset + dy.to_f64()) }
+            return
+        }
+        .Pick(row) => if row < list.count { row } else { return }
+        .First => 0
+        .Last => last
+        .Previous => if list.selected.is_none() { last } else if at > 0 { at - 1 } else { 0 }
+        .Next => if list.selected.is_none() { 0 } else if at < last { at + 1 } else { last }
+        .PageUp => at - std.num.min(at, page)
+        .PageDown => at + std.num.min(last - at, page)
+    }
+    list.selected = .Some(next)
+    let top = next.to_f64() * stride
+    if list.offset > top || stride >= height {
+        list.offset = top
+    } else if top + stride > list.offset + height {
+        list.offset = top + stride - height
+    }
+    list.offset = vp.clamp(list.count, list.offset)
+}
+
+/// Use styles once per frame, outside the visible row loop.
+pub struct ListStyle {
+    row: ui.Box = ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }
+    normal: ui.Style = ui.Style { radius: 7.0, hover_bg: .Some(ui.Color.from_rgb(0xffffff, 0.055)) }
+    selected: ui.Style = ui.Style { radius: 7.0, bg: .Some(ui.Color.from_rgb(0x0a84ff, 0.25)) }
+}
+
+/// Bind these at most once per active pane. Omitting this call leaves key routing to the app.
+pub fn navigation<Msg>(mut v: ui.View<Msg>, vp: Viewport, send: ListEvent -> Msg) {
+    v.key(.Up, ui.Mods {}, send(ListEvent { viewport: vp, intent: .Previous }))
+    v.key(.Down, ui.Mods {}, send(ListEvent { viewport: vp, intent: .Next }))
+    v.key(.Home, ui.Mods {}, send(ListEvent { viewport: vp, intent: .First }))
+    v.key(.End, ui.Mods {}, send(ListEvent { viewport: vp, intent: .Last }))
+    v.key(.PageUp, ui.Mods {}, send(ListEvent { viewport: vp, intent: .PageUp }))
+    v.key(.PageDown, ui.Mods {}, send(ListEvent { viewport: vp, intent: .PageDown }))
+}
+
+/// Compose arbitrary row content. The list owns pointer selection, clipping and wheel input.
+/// Keep `key` and `index` stable between frames so the host can reuse layout and focus state.
+pub fn uniform_list<Msg>(
+    mut v: ui.View<Msg>, key: str, list: List, vp: Viewport, style: ListStyle,
+    send: ListEvent -> Msg,
+    draw: (mut ui.View<Msg>, u32, bool) -> (),
+) {
+    if !vp.valid() { return }
+    let at = list.shown(vp)
+    let normal = v.style(style.normal)
+    let active = v.style(style.selected)
+    let frame = ui.Box { h: .Fixed(vp.height) }
+    v.list(key, frame, at) { mut v =>
+        for i in at.first..at.end {
+            let row = i.to_u32()
+            let selected = list.selected == Option.Some(row)
+            let layout = ui.Box { h: .Fixed(vp.stride), style: if selected { active } else { normal }, ..style.row }
+            v.row_ix(i, layout) { mut v =>
+                v.on_click(send(ListEvent { viewport: vp, intent: .Pick(row) }))
+                let flags = if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+                v.describe_u64(flags, i + 1)
+                draw(mut v, row, selected)
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(send(ListEvent { viewport: vp, intent: .Scroll(dy) }))
+            _ => .Pass
+        }
+    }
+}

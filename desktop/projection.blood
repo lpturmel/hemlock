@@ -1,0 +1,50 @@
+namespace hemlock.desktop
+
+/// A filtered view of a dense snapshot. Unfiltered views store no row ids.
+/// Reapply the predicate when the source snapshot changes. Keep I/O outside the predicate.
+pub struct Projection {
+    priv total: u32
+    priv filtered: bool = false
+    priv indices: Vec<u32> = []
+}
+
+pub fn Projection.all(total: u32) -> Projection { Projection { total } }
+
+pub fn Projection.len(p: Projection) -> u32 {
+    if p.filtered { p.indices.len().to_u32() } else { p.total }
+}
+
+pub fn Projection.source(p: Projection, row: u32) -> Option<u32> {
+    if row >= p.len() { return .None }
+    .Some(if p.filtered { p.indices[row.to_u64()] } else { row })
+}
+
+pub fn Projection.selection(p: Projection, list: List) -> Option<u32> {
+    let .Some(i) = list.selected else { return .None }
+    p.source(i)
+}
+
+/// Reuse the result buffer while editing. Retain the selected source row if it still matches.
+pub fn Projection.filter(mut p: Projection, mut list: List, vp: Viewport, include: u32 -> bool) {
+    let prior = p.selection(list)
+    let next: Option<u32> = .None
+    p.indices.clear()
+    for i in 0..p.total {
+        if include(i) {
+            if prior == Option.Some(i) { next = .Some(p.indices.len().to_u32()) }
+            p.indices.push(i)
+        }
+    }
+    p.filtered = true
+    list = List { count: p.len() }
+    if list.count > 0 { list.apply(ListEvent { viewport: vp, intent: .Pick(next ?? 0u32) }) }
+}
+
+/// Drop the filtered index, release its backing memory and reveal the same source row.
+pub fn Projection.reset(mut p: Projection, mut list: List, vp: Viewport) {
+    let prior = p.selection(list)
+    p.indices = []
+    p.filtered = false
+    list = List { count: p.total }
+    if list.count > 0 { list.apply(ListEvent { viewport: vp, intent: .Pick(prior ?? 0u32) }) }
+}
