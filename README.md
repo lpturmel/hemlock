@@ -16,7 +16,7 @@ The image cache accepts file and type icons as well as bounded thumbnails. Run `
 
 ![Swatches on macOS, showing a virtual color list and contrast inspector](desktop/swatches.png)
 
-With [Blood 0.0.19](https://github.com/anomalyco/blood) and Xcode command line tools on Apple silicon, run these commands at the repository root.
+With [Blood 0.0.25](https://github.com/anomalyco/blood) and Xcode command line tools on Apple silicon, run these commands at the repository root.
 
 ```sh
 blood pkg fetch
@@ -29,7 +29,7 @@ The desktop package uses Blood's `ui` and `ui.app` for windowing, layout, text a
 
 ## Core
 
-Use Blood 0.0.19 on Apple silicon. The core has no external package dependencies.
+Use Blood 0.0.25 on Apple silicon. The core has no external package dependencies.
 
 ```sh
 cd core

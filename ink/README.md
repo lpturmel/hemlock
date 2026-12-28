@@ -33,7 +33,7 @@ The worker stores the four source texels sampled at each output pixel for square
 
 ## Check on Apple silicon
 
-Run from the repository root with Blood 0.0.19. The operating system compiles the shader through Metal at runtime. An offline shader compiler is unnecessary.
+Run from the repository root with Blood 0.0.25. The operating system compiles the shader through Metal at runtime. An offline shader compiler is unnecessary.
 
 ```sh
 blood pkg fetch

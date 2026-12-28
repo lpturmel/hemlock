@@ -4,7 +4,7 @@ A Blood window, searchable lists and keyboard navigation for data-heavy desktop 
 
 ## Run Swatches
 
-Use Blood 0.0.19 and the Xcode command line tools on Apple silicon. From the repository root, run the following commands.
+Use Blood 0.0.25 and the Xcode command line tools on Apple silicon. From the repository root, run the following commands.
 
 ```sh
 blood pkg fetch
