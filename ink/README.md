@@ -29,6 +29,8 @@ While preparing the first frame, call `cache.prefetch_type(kind, size, scale)` f
 
 The worker stores the four source texels sampled at each output pixel for square icons displayed below half their source resolution. A 256 × 256 icon at 18 physical pixels needs 5,184 bytes of samples instead of 262,144. The filter uses the original dimensions and unmodified premultiplied color bytes. The worker never scales thumbnails or icons a second time.
 
+For files that can change in place, pass the same `FileVersion` from the directory snapshot to `prefetch_image_at` and `rounded_image_at`, or to `prefetch_icon_at` and `icon_at`. A version change schedules a replacement on the worker. Drawing continues to use the previous pixels until the new decode arrives. A late result for an older request is discarded.
+
 `cache.busy()` covers pending decodes and queued repaint notifications. Drain `cache.poll()` before drawing. Use `cache.misses()` to detect missing fixtures in warmed tests.
 
 ## Check on Apple silicon
