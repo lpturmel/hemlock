@@ -35,7 +35,7 @@ For files that can change in place, pass the same `FileVersion` from the directo
 
 ## Check on Apple silicon
 
-Run from the repository root with Blood 0.0.19. The operating system compiles the shader through Metal at runtime. An offline shader compiler is unnecessary.
+Run from the repository root with Blood 0.0.25. The operating system compiles the shader through Metal at runtime. An offline shader compiler is unnecessary.
 
 ```sh
 blood pkg fetch
